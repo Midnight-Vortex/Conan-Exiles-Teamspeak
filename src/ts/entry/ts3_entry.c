@@ -267,7 +267,7 @@ const char* ts3plugin_name(void) {
 }
 
 const char* ts3plugin_version(void) {
-    return "8.0.27";
+    return "8.0.28";
 }
 
 int ts3plugin_apiVersion(void) {
@@ -627,6 +627,12 @@ void ts3plugin_currentServerConnectionChanged(uint64 serverConnectionHandlerID) 
         || serverConnectionHandlerID == ts3_get_active_connection()) {
         return;
     }
+    /* 111: written BEFORE any decision, so a freeze inside this event is
+       visible in plugin.log (the last line names the event). */
+    log_write("TS-EVT: tab event conn=%llu (active conn=%llu, profile=%d)",
+        (unsigned long long)serverConnectionHandlerID,
+        (unsigned long long)ts3_get_active_connection(),
+        server_profile_is_active());
     /* 109: looking at another server tab must not pull the plugin off the
        Conan tab - its voices would play unfiltered (everyone in the ingame
        channel audible). The plugin follows the visible tab only while it has

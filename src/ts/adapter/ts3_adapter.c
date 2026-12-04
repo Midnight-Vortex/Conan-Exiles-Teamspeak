@@ -133,9 +133,11 @@ int ts3_keep_active_connection(uint64 otherConnectionHandlerID, int activeProfil
         return 1; /* the active tab is a proven Conan server */
     }
     /* Profile still loading (first moments after a connect, or a slow line):
-       a tab with a Root channel is not given up for one without. */
-    return ts3_connection_has_root_channel(g_activeConnection)
-        && !ts3_connection_has_root_channel(otherConnectionHandlerID);
+       a tab with a Root channel is not given up.
+       111: only the ACTIVE connection is queried here. The other one may be a
+       tab TeamSpeak is still creating; no TS API call may touch it from
+       inside the tab-switch event. */
+    return ts3_connection_has_root_channel(g_activeConnection);
 }
 
 int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatus, int activeProfileLoaded) {

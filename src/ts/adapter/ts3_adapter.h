@@ -99,8 +99,9 @@ int ts3_connection_has_root_channel(uint64 serverConnectionHandlerID);
 /* 109: 1 when the plugin must stay on its active connection instead of moving
    to `otherConnectionHandlerID` (tab switch, or another tab finishing its
    connect). True while the active connection is alive and either its Root
-   profile is loaded (`activeProfileLoaded`), or it has a Root channel and the
-   other connection has none. TS callback thread ONLY. */
+   profile is loaded (`activeProfileLoaded`), or it has a Root channel. The
+   other connection is never queried (111: it may still be under
+   construction). TS callback thread ONLY. */
 int ts3_keep_active_connection(uint64 otherConnectionHandlerID, int activeProfileLoaded);
 
 /* User switched the active server tab. Updates the active connection and
