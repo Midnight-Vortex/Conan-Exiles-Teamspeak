@@ -104,6 +104,8 @@ int ts3_get_client_nickname(anyID clientID, char* out, int outLen) {
 }
 
 int server_profile_get_nickname_randomizer(void) { return g_randomizer; }
+static int g_profileLoaded = 1; /* 110: Root profile arrived */
+int server_profile_is_active(void) { return g_profileLoaded; }
 
 void log_write(const char* fmt, ...) {
     va_list ap;
@@ -132,6 +134,7 @@ static void setup(void) {
     g_connected = 1;
     g_setNickFails = 0;
     g_randomizer = 1;
+    g_profileLoaded = 1;
     g_logCount = 0;
     nick_reset();
     g_reuseAnonNickname[0] = '\0';
@@ -287,7 +290,31 @@ static void test_server_switch_same_tab(void) {
     CHECK(strcmp(nick_of(0), "Alice") != 0, "'Alice' (server A's name) is not applied");
 }
 
+static void test_waits_for_profile(void) {
+    printf("[7] no digits before the Root profile is loaded (110)\n");
+    setup();
+    snprintf(g_tabs[0].nick, sizeof(g_tabs[0].nick), "Alice");
+    nick_on_connected();
+
+    /* Reconnect: already in the ingame channel, profile not there yet. */
+    g_profileLoaded = 0;
+    nick_anonymize_before_ingame(INGAME_CH);
+    CHECK(strcmp(nick_of(0), "Alice") == 0, "profile missing: real name stays");
+
+    /* Profile arrives with NicknameRandomizer=False. */
+    g_profileLoaded = 1;
+    g_randomizer = 0;
+    nick_anonymize_before_ingame(INGAME_CH);
+    CHECK(strcmp(nick_of(0), "Alice") == 0, "profile says OFF: real name stays");
+
+    /* Profile arrives with NicknameRandomizer=True: the next tick renames. */
+    g_randomizer = 1;
+    nick_anonymize_before_ingame(INGAME_CH);
+    CHECK(nick_looks_anonymized(nick_of(0)), "profile says ON: digits on the next call");
+}
+
 int main(void) {
+    test_waits_for_profile();
     test_basic_roundtrip();
     test_long_names();
     test_privacy_log();

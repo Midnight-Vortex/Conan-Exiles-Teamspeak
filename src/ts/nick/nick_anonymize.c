@@ -178,7 +178,12 @@ void nick_anonymize_before_ingame(uint64 ingameChannelID) {
     if (!ts3_thread_is_callback() || !ts3_is_connected() || ingameChannelID == 0) {
         return;
     }
-    if (!server_profile_get_nickname_randomizer()) {
+    /* 110: never decide before the Root profile is loaded. Without a profile
+       the getter returns the legacy default (ON); after a reconnect the client
+       is back in the ingame channel before the profile arrives, and a server
+       with NicknameRandomizer=False got digits anyway. The channel tick calls
+       this again once the profile is there. */
+    if (!server_profile_is_active() || !server_profile_get_nickname_randomizer()) {
         return;
     }
 

@@ -267,7 +267,7 @@ const char* ts3plugin_name(void) {
 }
 
 const char* ts3plugin_version(void) {
-    return "8.0.26";
+    return "8.0.27";
 }
 
 int ts3plugin_apiVersion(void) {
@@ -590,7 +590,8 @@ void ts3plugin_onConnectStatusChangeEvent(uint64 serverConnectionHandlerID, int 
        connect used to force the ACTIVE tab's audio to passthrough. For an
        accepted connect, ts3_reset_connection_state() below does the quiesce
        (passthrough is its first statement). */
-    const int accepted = ts3_on_connect_status_changed(serverConnectionHandlerID, newStatus);
+    const int accepted = ts3_on_connect_status_changed(serverConnectionHandlerID, newStatus,
+        server_profile_is_active());
     if (!accepted) {
         return;
     }
@@ -624,6 +625,16 @@ void ts3plugin_currentServerConnectionChanged(uint64 serverConnectionHandlerID) 
     ts3_thread_mark_callback();
     if (serverConnectionHandlerID == 0
         || serverConnectionHandlerID == ts3_get_active_connection()) {
+        return;
+    }
+    /* 109: looking at another server tab must not pull the plugin off the
+       Conan tab - its voices would play unfiltered (everyone in the ingame
+       channel audible). The plugin follows the visible tab only while it has
+       no live Conan connection. */
+    if (ts3_keep_active_connection(serverConnectionHandlerID, server_profile_is_active())) {
+        log_write("TS-EVT: tab switch to conn=%llu ignored - Conan tab conn=%llu stays active",
+            (unsigned long long)serverConnectionHandlerID,
+            (unsigned long long)ts3_get_active_connection());
         return;
     }
     /* Drop stale audio/player state BEFORE adopting the new tab's connection

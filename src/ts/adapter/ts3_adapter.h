@@ -89,7 +89,19 @@ int ts3_thread_is_callback(void);
    active connection (active tab disconnected, or a connection was adopted);
    0 when it was ignored (background tab). Callers reset their
    per-connection caches only when this returns 1. */
-int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatus);
+int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatus, int activeProfileLoaded);
+
+/* 109: 1 when the given connection has a channel named "Root" (the mark of a
+   Conan voice server). Works for ANY connection, not only the active one.
+   TS callback thread ONLY. */
+int ts3_connection_has_root_channel(uint64 serverConnectionHandlerID);
+
+/* 109: 1 when the plugin must stay on its active connection instead of moving
+   to `otherConnectionHandlerID` (tab switch, or another tab finishing its
+   connect). True while the active connection is alive and either its Root
+   profile is loaded (`activeProfileLoaded`), or it has a Root channel and the
+   other connection has none. TS callback thread ONLY. */
+int ts3_keep_active_connection(uint64 otherConnectionHandlerID, int activeProfileLoaded);
 
 /* User switched the active server tab. Updates the active connection and
    the connected/local-client state to the new tab. Returns 1 when the

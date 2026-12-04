@@ -90,7 +90,55 @@ static uint64 conn_id_load(void) {
     return (uint64)InterlockedCompareExchange64((volatile LONG64*)&g_activeConnection, 0, 0);
 }
 
-int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatus) {
+/* 109: scan cap of the "has a Root channel" probe (same cap as the profile scan). */
+#define TS3_ROOT_PROBE_MAX_CHANNELS 1024
+
+int ts3_connection_has_root_channel(uint64 serverConnectionHandlerID) {
+    if (!ts3_require_callback_thread("connectionHasRootChannel")) {
+        return 0;
+    }
+    if (serverConnectionHandlerID == 0 || !g_ts3FunctionsSet
+        || !g_ts3.getChannelList || !g_ts3.getChannelVariableAsString || !g_ts3.freeMemory) {
+        return 0;
+    }
+
+    uint64* list = NULL;
+    if (g_ts3.getChannelList(serverConnectionHandlerID, &list) != ERROR_ok || !list) {
+        return 0;
+    }
+
+    int found = 0;
+    for (int i = 0; list[i] != 0 && i < TS3_ROOT_PROBE_MAX_CHANNELS && !found; i++) {
+        char* name = NULL;
+        if (g_ts3.getChannelVariableAsString(serverConnectionHandlerID, list[i], CHANNEL_NAME, &name) != ERROR_ok
+            || !name) {
+            continue;
+        }
+        found = _stricmp(name, "root") == 0;
+        g_ts3.freeMemory(name);
+    }
+    g_ts3.freeMemory(list);
+    return found;
+}
+
+int ts3_keep_active_connection(uint64 otherConnectionHandlerID, int activeProfileLoaded) {
+    if (!ts3_thread_is_callback()) {
+        return 0;
+    }
+    if (g_activeConnection == 0 || otherConnectionHandlerID == g_activeConnection
+        || !InterlockedCompareExchange(&g_connected, 0, 0)) {
+        return 0; /* nothing alive to keep */
+    }
+    if (activeProfileLoaded) {
+        return 1; /* the active tab is a proven Conan server */
+    }
+    /* Profile still loading (first moments after a connect, or a slow line):
+       a tab with a Root channel is not given up for one without. */
+    return ts3_connection_has_root_channel(g_activeConnection)
+        && !ts3_connection_has_root_channel(otherConnectionHandlerID);
+}
+
+int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatus, int activeProfileLoaded) {
     if (newStatus == STATUS_DISCONNECTED) {
         /* Only a disconnect of the ACTIVE tab may tear the plugin down —
            other tabs disconnecting are none of our business (14.2). */
@@ -120,7 +168,18 @@ int ts3_on_connect_status_changed(uint64 serverConnectionHandlerID, int newStatu
             if (g_ts3FunctionsSet && g_ts3.getCurrentServerConnectionHandlerID) {
                 visibleTab = g_ts3.getCurrentServerConnectionHandlerID();
             }
-            if (visibleTab != serverConnectionHandlerID) {
+            /* 109: the Conan tab is never given up for another tab, even when
+               the user is looking at that one. Without a Conan tab, a new tab
+               with a Root channel is adopted even in the background (the Conan
+               tab reconnecting while the user looks at another server). */
+            if (ts3_keep_active_connection(serverConnectionHandlerID, activeProfileLoaded)) {
+                log_write("TS-EVT: CONNECTION_ESTABLISHED on conn=%llu - ignored, Conan tab conn=%llu stays active",
+                    (unsigned long long)serverConnectionHandlerID,
+                    (unsigned long long)g_activeConnection);
+                return 0;
+            }
+            if (visibleTab != serverConnectionHandlerID
+                && !ts3_connection_has_root_channel(serverConnectionHandlerID)) {
                 log_write("TS-EVT: CONNECTION_ESTABLISHED on background conn=%llu - ignored",
                     (unsigned long long)serverConnectionHandlerID);
                 return 0;
