@@ -10,10 +10,14 @@
 
 #include "core/proximity/occlusion.h"
 #include "core/proximity/player_table.h"
+#include "core/proximity/talk_state.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+static int probe_count(const char* buf);
 
 /* player_table.c / proximity_math.c log through the plugin log module — stub
    both for the host build (the suite did not link without them). */
@@ -58,7 +62,26 @@ static void test_stale(void) {
     occlusion_clear();
     occlusion_store_from_text("OCC=40:60", 5000ULL);
     CHECK(feq(occlusion_get(40, 5000ULL + OCCLUSION_STALE_MS), 0.60f), "fresh at stale limit");
-    CHECK(feq(occlusion_get(40, 5000ULL + OCCLUSION_STALE_MS + 1), 0.0f), "stale after limit");
+    const unsigned long long mid = 5000ULL + (OCCLUSION_STALE_MS + OCCLUSION_HOLD_END_MS) / 2;
+    CHECK(feq(occlusion_get(40, mid), 0.30f), "109: halfway through the fade -> half the value");
+    CHECK(feq(occlusion_get(40, 5000ULL + OCCLUSION_HOLD_END_MS), 0.0f), "109: gone at the end of the fade");
+    CHECK(feq(occlusion_get(40, 4990ULL), 0.60f), "109: a tick newer than the reader's clock counts as fresh");
+    /* 109: a client that left must not leave its value to a reused ID */
+    occlusion_store_from_text("OCC=41:80", 5000ULL);
+    occlusion_forget_client(41, 5000ULL);
+    CHECK(feq(occlusion_get(41, 5000ULL), 0.0f), "109: forget_client drops the value");
+    CHECK(feq(occlusion_get(40, 5000ULL), 0.60f), "109: forget_client leaves other clients alone");
+    occlusion_store_from_text("OCC=41:80;40:70", 5100ULL);
+    CHECK(feq(occlusion_get(41, 5100ULL), 0.0f) && feq(occlusion_get(40, 5100ULL), 0.70f),
+        "109: a late reply for the forgotten ID is dropped, others are stored");
+    occlusion_store_from_text("OCC=41:30", 5600ULL);
+    CHECK(feq(occlusion_get(41, 5600ULL), 0.30f), "109: 500 ms later the (new) client is stored again");
+    occlusion_forget_client(0, 5000ULL);
+    occlusion_forget_client(OCCLUSION_MAX_CLIENT_ID, 5000ULL);
+    /* tick wrap: stored just before the 32-bit ms counter wraps, read just after */
+    occlusion_clear();
+    occlusion_store_from_text("OCC=42:50", 0xFFFFFF00ULL);
+    CHECK(feq(occlusion_get(42, 0x100000010ULL), 0.50f), "109: fresh across the 32-bit tick wrap");
 }
 
 static void test_apply(void) {
@@ -120,7 +143,7 @@ static void test_probes(void) {
     player_table_put(12, "near", 3.0f, 1.5f, 4.0f, 30.0f, NULL);    /* 5 m */
     player_table_put(13, "mid", 10.0f, 0.0f, 0.0f, 30.0f, NULL);    /* 10 m */
     char buf[640];
-    const int n = occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f);
+    const int n = occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, 100000ULL);
     CHECK(n > 0, "probe json written");
     CHECK(strcmp(buf, "{\"ok\":true,\"probe\":\"12,300,400,150;13,1000,0,0\"}") == 0,
         "nearest first, UE axes (X, Y=plugin Z, Z=plugin Y) in cm, far one dropped");
@@ -130,17 +153,215 @@ static void test_probes(void) {
     for (int i = 0; i < 40; i++) {
         player_table_put((unsigned short)(100 + i), "p", (float)(40 - i), 0.0f, 0.0f, 30.0f, NULL);
     }
-    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f);
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, 100000ULL);
+    CHECK(probe_count(buf) == OCCLUSION_MAX_PROBES, "probe count capped");
+    CHECK(strstr(buf, "\"139,100,0,0") != NULL, "closest (1 m) is first");
+
+    CHECK(occlusion_format_probes(buf, 16, 0.0f, 0.0f, 0.0f, 100000ULL) == 0, "too small buffer -> 0");
+}
+
+/* Number of entries in a probe reply (0 for an empty list). */
+static int probe_count(const char* buf) {
+    const char* p = strstr(buf, "\"probe\":\"");
+    if (!p) {
+        return -1;
+    }
+    p += 9;
+    if (*p == '"') {
+        return 0;
+    }
     int count = 1;
-    for (const char* p = buf; *p; p++) {
+    for (; *p && *p != '"'; p++) {
         if (*p == ';') {
             count++;
         }
     }
-    CHECK(count == OCCLUSION_MAX_PROBES, "probe count capped");
-    CHECK(strstr(buf, "\"139,100,0,0") != NULL, "closest (1 m) is first");
+    return count;
+}
 
-    CHECK(occlusion_format_probes(buf, 16, 0.0f, 0.0f, 0.0f) == 0, "too small buffer -> 0");
+/* 1 when client ID cid is listed in the probe reply. */
+static int probe_has(const char* buf, unsigned cid) {
+    char key[16];
+    const char* p = strstr(buf, "\"probe\":\"");
+    if (!p) {
+        return 0;
+    }
+    p += 9;
+    snprintf(key, sizeof(key), "%u,", cid);
+    const size_t len = strlen(key);
+    while (*p && *p != '"') {
+        if (strncmp(p, key, len) == 0) {
+            return 1;
+        }
+        while (*p && *p != ';' && *p != '"') {
+            p++;
+        }
+        if (*p == ';') {
+            p++;
+        }
+    }
+    return 0;
+}
+
+/* 109: hear-range filter, talkers first, 16 worst-case entries fit in 640 B. */
+static void test_probe_selection(void) {
+    occlusion_clear();
+    talk_state_clear();
+    player_table_clear();
+    char buf[640];
+    const unsigned long long now = 200000ULL;
+
+    /* Hear range = voice distance (clamped to the cap) + bonus + 10 m margin. */
+    occlusion_set_hear_params(0.0f, 5.0f);
+    player_table_put(51, "w", 16.0f, 0.0f, 0.0f, 2.5f, NULL);  /* whisper 2.5 + 5 + 10 = 17.5 m */
+    player_table_put(52, "w", 19.0f, 0.0f, 0.0f, 2.5f, NULL);  /* beyond 17.5 m */
+    player_table_put(53, "s", 70.0f, 0.0f, 0.0f, 60.0f, NULL); /* shout 60 + 15 = 75 m (> old 60 m) */
+    player_table_put(54, "x", 70.0f, 0.0f, 0.0f, 1000.0f, NULL);
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now);
+    CHECK(probe_has(buf, 51) && !probe_has(buf, 52), "109: whisperer listed inside, dropped outside his hear range");
+    CHECK(probe_has(buf, 53), "109: a shouter at 70 m is probed (old rule stopped at 60 m)");
+    occlusion_set_hear_params(30.0f, 5.0f);
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now);
+    CHECK(!probe_has(buf, 54) && !probe_has(buf, 53), "109: announced distance is clamped to the hub cap (30 + 15 m)");
+
+    /* 30 players at 1..30 m, all audible; the three farthest are talking. */
+    player_table_clear();
+    occlusion_set_hear_params(0.0f, 0.0f);
+    for (int i = 0; i < 30; i++) {
+        player_table_put((unsigned short)(200 + i), "p", (float)(i + 1), 0.0f, 0.0f, 50.0f, NULL);
+    }
+    for (int i = 27; i < 30; i++) {
+        talk_state_set((unsigned)(200 + i), 1, 0);
+        talk_state_note_voice((unsigned)(200 + i), now);
+    }
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now);
+    CHECK(probe_count(buf) == OCCLUSION_MAX_PROBES, "109: 30 candidates -> 16 probes");
+    CHECK(strstr(buf, "\"probe\":\"227,2800,0,0;228,2900,0,0;229,3000,0,0;200,100,0,0") != NULL,
+        "109: talkers lead the list (fan in the mod), then the rest nearest first");
+    talk_state_set(229, 0, 0); /* TS says stopped; the others' voice is 260 ms old */
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now + TALK_VOICE_HOLD_MS + 10);
+    CHECK(strstr(buf, "\"probe\":\"227,2800,0,0;228,2900,0,0;229,3000,0,0;200,") != NULL,
+        "109: just stopped talking (< 2 s) still leads, nearest of them first");
+    talk_state_clear();
+
+    /* Reserved slots: 25 talkers (all overdue) + 5 silent players. */
+    player_table_clear();
+    for (int i = 0; i < 30; i++) {
+        player_table_put((unsigned short)(300 + i), "p", (float)(i + 1), 0.0f, 0.0f, 50.0f, NULL);
+        if (i < 25) {
+            talk_state_set((unsigned)(300 + i), 1, 0);
+            talk_state_note_voice((unsigned)(300 + i), now);
+        }
+    }
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now);
+    int silentListed = 0;
+    for (int i = 25; i < 30; i++) {
+        silentListed += probe_has(buf, (unsigned)(300 + i));
+    }
+    CHECK(silentListed == OCCLUSION_SILENT_SLOTS, "109: 25 talkers cannot take the slots kept for silent players");
+    talk_state_clear();
+
+    /* A broken voice distance (NaN) must not crash or drop the player. */
+    player_table_clear();
+    player_table_put(60, "n", 5.0f, 0.0f, 0.0f, NAN, NULL);
+    occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, now);
+    CHECK(probe_has(buf, 60), "109: NaN voice distance -> treated as the 100 m cap");
+
+    /* Worst case bytes: 5-digit IDs, 8-character coordinates. */
+    player_table_clear();
+    for (int i = 0; i < 20; i++) {
+        player_table_put((unsigned short)(65500 + i), "p", -99990.0f - (float)i, -99990.0f, -99990.0f, 50.0f, NULL);
+    }
+    const int n = occlusion_format_probes(buf, (int)sizeof(buf), -99990.0f, -99990.0f, -99990.0f, now);
+    CHECK(n > 0 && n < (int)sizeof(buf) && probe_count(buf) == OCCLUSION_MAX_PROBES
+        && strcmp(buf + n - 2, "\"}") == 0, "109: 16 worst-case entries fit into 640 bytes");
+    printf("       %d bytes\n", n);
+    player_table_clear();
+    occlusion_clear();
+}
+
+/* 109: closed loop. Every 100 ms the plugin formats a list; the mod's results
+   for exactly those players come back 100 ms later (the mod traces the whole
+   list every second 20 Hz tick, doku 074, so 100 ms is the realistic round).
+   Ages are measured right before each round's results arrive (worst moment). */
+static void sim_crowd(const char* name, int players, int talkers, unsigned long* maxTalk, unsigned long* maxSilent) {
+    static unsigned long long lastStore[OCCLUSION_MAX_CLIENT_ID];
+    occlusion_clear();
+    talk_state_clear();
+    player_table_clear();
+    occlusion_set_hear_params(0.0f, 0.0f);
+    memset(lastStore, 0, sizeof(lastStore));
+    for (int i = 0; i < players; i++) {
+        /* everybody within 15 m (normal range 20 m) - a dense crowd */
+        const float a = (float)i * 0.7f;
+        const float r = 2.0f + (float)(i % 13);
+        player_table_put((unsigned short)(1000 + i), "p", r * cosf(a), 0.0f, r * sinf(a), 20.0f, NULL);
+    }
+    for (int i = 0; i < talkers; i++) {
+        talk_state_set((unsigned)(1000 + i * (players / talkers)), 1, 0);
+    }
+    char buf[640];
+    char pending[1024] = "";
+    *maxTalk = 0;
+    *maxSilent = 0;
+    const unsigned long long t0 = 1000000ULL;
+    for (int step = 0; step < 100; step++) {
+        const unsigned long long t = t0 + (unsigned long long)step * 100ULL;
+        for (int i = 0; i < talkers; i++) {
+            talk_state_note_voice((unsigned)(1000 + i * (players / talkers)), t);
+        }
+        /* Measure BEFORE this step's results arrive = the oldest a value gets. */
+        if (step >= 30) {
+            for (int i = 0; i < players; i++) {
+                const unsigned cid = (unsigned)(1000 + i);
+                const unsigned long age = lastStore[cid] ? (unsigned long)(t - lastStore[cid]) : 999999UL;
+                const int talking = talkers > 0 && i % (players / talkers) == 0 && i / (players / talkers) < talkers;
+                unsigned long* m = talking ? maxTalk : maxSilent;
+                if (age > *m) {
+                    *m = age;
+                }
+            }
+        }
+        if (pending[0]) {
+            occlusion_store_from_text(pending, t);
+            for (const char* p = pending + 4; *p;) {
+                const unsigned cid = (unsigned)strtoul(p, NULL, 10);
+                lastStore[cid] = t;
+                while (*p && *p != ';') p++;
+                if (*p == ';') p++;
+            }
+        }
+        occlusion_format_probes(buf, (int)sizeof(buf), 0.0f, 0.0f, 0.0f, t);
+        /* The mod answers "OCC=<cid>:50;..." for the listed players. */
+        int n = snprintf(pending, sizeof(pending), "OCC=");
+        const char* p = strstr(buf, "\"probe\":\"") + 9;
+        while (*p && *p != '"') {
+            const unsigned cid = (unsigned)strtoul(p, NULL, 10);
+            n += snprintf(pending + n, sizeof(pending) - (size_t)n, "%s%u:50", n > 4 ? ";" : "", cid);
+            while (*p && *p != ';' && *p != '"') p++;
+            if (*p == ';') p++;
+        }
+    }
+    printf("       %s: max age talking %lu ms, silent %lu ms\n", name, *maxTalk, *maxSilent);
+    talk_state_clear();
+    player_table_clear();
+    occlusion_clear();
+}
+
+static void test_crowd(void) {
+    unsigned long mt = 0, ms = 0;
+    sim_crowd("100 silent", 100, 0, &mt, &ms);
+    CHECK(ms < OCCLUSION_STALE_MS, "109: 100 silent players -> everyone refreshed within the stale limit");
+    sim_crowd("8 talking + 92 silent", 100, 8, &mt, &ms);
+    CHECK(mt <= 300 && ms < OCCLUSION_STALE_MS, "109: 8 talkers <= 0.3 s, 92 silent within the stale limit");
+    /* Overload: talkers are served first; silent players (not audible) may age
+       into the fade but must keep a value (they jump the queue once they talk). */
+    sim_crowd("25 talking + 75 silent", 100, 25, &mt, &ms);
+    CHECK(mt < 1000 && ms < OCCLUSION_HOLD_END_MS, "109: 25 talkers < 1 s, silent still hold a value");
+    sim_crowd("50 talking + 50 silent", 100, 50, &mt, &ms);
+    CHECK(mt < 1000 && ms < OCCLUSION_HOLD_END_MS, "109: 50 talkers < 1 s, silent still hold a value");
+    sim_crowd("100 talking", 100, 100, &mt, &ms);
+    CHECK(mt < OCCLUSION_STALE_MS, "109: 100 talkers -> everyone within the stale limit");
 }
 
 static void test_switch(void) {
@@ -183,8 +404,10 @@ static void test_v2(void) {
     CHECK(occlusion_store_from_text("OCC=33:20:D:150:1,2", 2000ULL) == 1
         && occlusion_get_info(33, 2000ULL, &info) && !info.relayValid && feq(info.room, 1.0f),
         "incomplete relay -> not valid, room clamped to 100");
-    CHECK(!occlusion_get_info(22, 1000ULL + OCCLUSION_STALE_MS + 1, &info) && info.kind == OCCLUSION_KIND_NONE,
-        "stale -> zeroed info");
+    CHECK(occlusion_get_info(22, 1000ULL + OCCLUSION_STALE_MS + 1, &info) && info.kind == OCCLUSION_KIND_TRANSMIT
+        && info.amount < 0.55f && info.amount > 0.54f, "109: just past the stale limit -> still there, fading");
+    CHECK(!occlusion_get_info(22, 1000ULL + OCCLUSION_HOLD_END_MS, &info) && info.kind == OCCLUSION_KIND_NONE,
+        "109: at the end of the fade -> zeroed info");
 
     char buf[256] = "{\"ok\":true,\"probe\":\"5,1,2,3\"}";
     occlusion_set_mod_params(NULL);
@@ -279,6 +502,8 @@ int main(void) {
     test_apply();
     test_strength();
     test_probes();
+    test_probe_selection();
+    test_crowd();
     if (g_failures) {
         printf("FAILED: %d check(s)\n", g_failures);
         return 1;

@@ -86,7 +86,7 @@
    beyond it (exit). Holds the previous decision inside the band so a speaker
    hovering at the boundary no longer flips compute/neutral (and mute/unmute)
    every recompute. See doku/aenderungen/036-proximity-hysterese.md. */
-#define TS3_AUDIO_EXIT_MARGIN_M 10.0f
+#define TS3_AUDIO_EXIT_MARGIN_M 10.0f /* 109: OCCLUSION_HEAR_MARGIN_M must stay equal */
 #define TS3_AUDIBLE_GAIN       0.001f
 #define TS3_SILENT_GAIN        0.00001f
 #define TS3_CEPOS_PI           3.14159265f
@@ -442,6 +442,8 @@ static void audio_pass_begin(AudioPass* pass) {
     pass->filterIntensity = server_profile_get_filter_intensity() / 100.0f;
     pass->voiceCap = pass->hubActive ? voice_distance_cap(&pass->hub) : 0.0f;
     pass->listenRef = pass->hubActive ? voice_listen_reference(&pass->hub) : 0.0f;
+    /* 109: the occlusion probe pick (HTTP thread) uses the same hear range. */
+    occlusion_set_hear_params(pass->voiceCap, pass->listenAdd);
 }
 
 /* How far a speaker can be heard: his announced voice distance (clamped to what
@@ -1689,6 +1691,7 @@ void ts3_audio_invalidate_client(anyID clientID) {
     InterlockedIncrement(&g_snapGeneration[clientID]);
     audio_clear_client_dirty(clientID);
     ts3d_invalidate_client(clientID);
+    occlusion_forget_client(clientID, GetTickCount64()); /* 109: a reused ID must not inherit the old wall value */
 }
 
 int ts3_proximity_audio_soundproof_muted(unsigned int clientID) {

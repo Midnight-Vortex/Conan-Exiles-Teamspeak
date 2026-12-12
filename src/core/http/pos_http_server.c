@@ -714,7 +714,7 @@ static void http_handle_client(SOCKET client, HttpTrace* tr) {
                 const float ly = (float)(sample.y / 100.0);
                 const float lz = (float)(sample.z / 100.0);
                 char reply[1536];
-                if (!occOptIn || occlusion_format_probes(reply, 640, lx, ly, lz) <= 0) {
+                if (!occOptIn || occlusion_format_probes(reply, 640, lx, ly, lz, now) <= 0) {
                     strcpy_s(reply, sizeof(reply), "{\"ok\":true}");
                 }
                 else {

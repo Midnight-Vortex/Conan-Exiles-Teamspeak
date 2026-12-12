@@ -17,6 +17,8 @@
 #include "core/proximity/occlusion.h"
 #include "core/proximity/player_table.h"
 #include "core/proximity/proximity_math.h"
+#include "core/proximity/talk_state.h"
+#include "core/proximity/voice_cap.h"
 
 #include <windows.h>
 #include <math.h>
@@ -29,10 +31,17 @@ static volatile long g_occPct[OCCLUSION_MAX_CLIENT_ID];
 static volatile long g_occTick[OCCLUSION_MAX_CLIENT_ID]; /* low 32 bits of ms tick */
 /* v2 (072). One entry = pct, tick, kind, room, relay; published as a unit with a
    per-client seqlock (odd = write in progress). The writers - HTTP listener
-   (occlusion_store_from_text) and the switch-off path (occlusion_clear) - are
+   (occlusion_store_from_text), the switch-off path (occlusion_clear) and the
+   client-left path (occlusion_forget_client, TS callback thread, 109) - are
    serialized by g_occWriteLock, so the seqlock always has a single writer; the
-   readers (audio compute) never take the lock, they retry. */
+   readers (audio compute) never take the lock, they retry. The audio/playback
+   thread must never call a writer. */
 static volatile long g_occSeq[OCCLUSION_MAX_CLIENT_ID];
+/* 109: tick of the last occlusion_forget_client per ID (0 = never). A reply the
+   mod built before the client left can still arrive; stores for this ID are
+   dropped for OCCLUSION_FORGET_BLOCK_MS so the forgotten value is not revived. */
+static volatile long g_occForgot[OCCLUSION_MAX_CLIENT_ID];
+#define OCCLUSION_FORGET_BLOCK_MS 500
 static CRITICAL_SECTION g_occWriteLock;
 static INIT_ONCE g_occWriteLockOnce = INIT_ONCE_STATIC_INIT;
 static volatile long g_occEnabled = 0; /* root-channel switch, default off */
@@ -62,6 +71,41 @@ static volatile long g_smRelay[OCCLUSION_MAX_CLIENT_ID][3];
 
 /* HTTP thread only. */
 static PlayerEntry g_probeSnap[PLAYER_TABLE_MAX_PLAYERS];
+
+/* 109: probe candidates of one reply (HTTP thread only). */
+enum { OCC_CLASS_TALK = 0, OCC_CLASS_RECENT = 1, OCC_CLASS_SILENT = 2 };
+typedef struct OccProbeCand {
+    int idx;       /* into g_probeSnap */
+    float dist;    /* meters */
+    float urgency; /* age / wanted interval; >= 1 = due */
+    int cls;       /* OCC_CLASS_* */
+    int taken;
+} OccProbeCand;
+static OccProbeCand g_probeCand[PLAYER_TABLE_MAX_PLAYERS];
+
+/* 109: listener hear limits from the audio pass (callback thread writes, HTTP
+   thread reads). Centimeters as integers, so each value is one atomic. */
+static volatile long g_hearKnown = 0;
+static volatile long g_hearCapCm = 0;
+static volatile long g_hearAddCm = 0;
+
+/* Age in ms of a stored tick (low 32 bits of the ms clock on Windows); a tick
+   newer than nowMs counts as age 0. tick must not be 0 ("never"). */
+static unsigned long occ_tick_age(long tick, unsigned long long nowMs) {
+    const unsigned long age = ((unsigned long)nowMs - (unsigned long)tick) & 0xFFFFFFFFUL;
+    return age >= 0x80000000UL ? 0UL : age;
+}
+
+/* 109: 1 while fresh, then a linear fade to 0 at OCCLUSION_HOLD_END_MS. */
+static float occ_hold_scale(unsigned long age) {
+    if (age <= OCCLUSION_STALE_MS) {
+        return 1.0f;
+    }
+    if (age >= OCCLUSION_HOLD_END_MS) {
+        return 0.0f;
+    }
+    return (float)(OCCLUSION_HOLD_END_MS - age) / (float)(OCCLUSION_HOLD_END_MS - OCCLUSION_STALE_MS);
+}
 
 int occlusion_store_from_text(const char* body, unsigned long long nowMs) {
     if (!body) {
@@ -159,7 +203,10 @@ int occlusion_store_from_text(const char* body, unsigned long long nowMs) {
         if (kind == OCCLUSION_KIND_NONE) {
             pct = 0;
         }
-        if (cid > 0 && cid < OCCLUSION_MAX_CLIENT_ID) {
+        const long forgot = (cid > 0 && cid < OCCLUSION_MAX_CLIENT_ID)
+            ? InterlockedCompareExchange(&g_occForgot[cid], 0, 0) : 0;
+        const int blocked = forgot != 0 && occ_tick_age(forgot, nowMs) < OCCLUSION_FORGET_BLOCK_MS;
+        if (cid > 0 && cid < OCCLUSION_MAX_CLIENT_ID && !blocked) {
             InterlockedIncrement(&g_occSeq[cid]); /* odd: write in progress */
             InterlockedExchange(&g_occKind[cid], kind);
             InterlockedExchange(&g_occRoom[cid], room);
@@ -190,12 +237,8 @@ float occlusion_get(unsigned int clientID, unsigned long long nowMs) {
     if (tick == 0 || pct <= 0) {
         return 0.0f;
     }
-    /* Unsigned 32-bit difference survives the tick wrap. */
-    const unsigned long age = (unsigned long)nowMs - (unsigned long)tick;
-    if (age > OCCLUSION_STALE_MS) {
-        return 0.0f;
-    }
-    return (float)pct / 100.0f;
+    /* Unsigned 32-bit difference survives the tick wrap; 109: fade after 2 s. */
+    return (float)pct / 100.0f * occ_hold_scale(occ_tick_age(tick, nowMs));
 }
 
 int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, OcclusionInfo* out) {
@@ -225,12 +268,17 @@ int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, Occlusio
         r2 = InterlockedCompareExchange(&g_occRelay[clientID][2], 0, 0);
         stable = InterlockedCompareExchange(&g_occSeq[clientID], 0, 0) == seqBefore;
     }
-    if (!stable || tick == 0 || (unsigned long)nowMs - (unsigned long)tick > OCCLUSION_STALE_MS) {
+    if (!stable || tick == 0) {
         return 0;
     }
-    out->amount = (float)pct / 100.0f;
+    /* 109: fully valid for OCCLUSION_STALE_MS, then fading out (see occlusion.h). */
+    const float hold = occ_hold_scale(occ_tick_age(tick, nowMs));
+    if (!(hold > 0.0f)) {
+        return 0;
+    }
+    out->amount = (float)pct / 100.0f * hold;
     out->kind = (int)kind;
-    out->room = (float)room / 100.0f;
+    out->room = (float)room / 100.0f * hold;
     out->relayValid = relayValid != 0;
     if (out->relayValid) {
         /* Unreal (X, Y, Z-up, cm) -> plugin (x, y-up, z, m), as in occlusion_format_probes. */
@@ -265,49 +313,164 @@ void occlusion_apply(float occ, float strength, float* gain, float* cutoffHz) {
     }
 }
 
+/* 109: a before b in the final list order: nearer first, then lower client ID. */
+static int occ_cand_nearer(const OccProbeCand* a, const OccProbeCand* b) {
+    if (a->dist != b->dist) {
+        return a->dist < b->dist;
+    }
+    return g_probeSnap[a->idx].clientID < g_probeSnap[b->idx].clientID;
+}
+
+/* 109: sort pick[from..to) (candidate indices) nearest first. */
+static void occ_sort_nearest(int* pick, int from, int to) {
+    for (int i = from + 1; i < to; i++) {
+        const int v = pick[i];
+        int j = i;
+        while (j > from && occ_cand_nearer(&g_probeCand[v], &g_probeCand[pick[j - 1]])) {
+            pick[j] = pick[j - 1];
+            j--;
+        }
+        pick[j] = v;
+    }
+}
+
+/* 109: best not yet taken candidate for a fill slot, -1 when none.
+   mode 0: due silent players only (reserved slots), 1: any due, 2: anyone.
+   Highest urgency wins, ties: nearer, then lower client ID. */
+static int occ_pick_fill(int ncand, int mode) {
+    int best = -1;
+    for (int i = 0; i < ncand; i++) {
+        const OccProbeCand* c = &g_probeCand[i];
+        if (c->taken) {
+            continue;
+        }
+        if (mode < 2 && c->urgency < 1.0f) {
+            continue;
+        }
+        if (mode == 0 && c->cls != OCC_CLASS_SILENT) {
+            continue;
+        }
+        if (best < 0 || c->urgency > g_probeCand[best].urgency
+            || (c->urgency == g_probeCand[best].urgency && occ_cand_nearer(c, &g_probeCand[best]))) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+/* 109: nearest not yet taken talking / just-talked candidate, -1 when none. */
+static int occ_pick_head(int ncand) {
+    int best = -1;
+    for (int i = 0; i < ncand; i++) {
+        const OccProbeCand* c = &g_probeCand[i];
+        if (c->taken || c->cls == OCC_CLASS_SILENT) {
+            continue;
+        }
+        if (best < 0 || occ_cand_nearer(c, &g_probeCand[best])) {
+            best = i;
+        }
+    }
+    return best;
+}
+
 int occlusion_format_probes(char* out, int outSize,
-    float localX, float localY, float localZ) {
+    float localX, float localY, float localZ, unsigned long long nowMs) {
     if (!out || outSize < 32) {
         return 0;
     }
     const int count = player_table_snapshot(g_probeSnap, PLAYER_TABLE_MAX_PLAYERS);
 
-    /* Pick the nearest OCCLUSION_MAX_PROBES players inside the probe range
-       (small insertion list — count is bounded by the table size). */
-    int pick[OCCLUSION_MAX_PROBES];
-    float pickDist[OCCLUSION_MAX_PROBES];
-    int picked = 0;
+    /* 109: candidates = players the listener can hear (same formula as the
+       audio: clamped voice distance + listen bonus) plus the audio exit margin,
+       so a player has a value before he becomes audible. Unknown limits (no
+       audio pass yet) -> the old fixed 60 m. */
+    const int hearKnown = InterlockedCompareExchange(&g_hearKnown, 0, 0) != 0;
+    const float hearCap = (float)InterlockedCompareExchange(&g_hearCapCm, 0, 0) / 100.0f;
+    const float hearAdd = (float)InterlockedCompareExchange(&g_hearAddCm, 0, 0) / 100.0f;
+    int ncand = 0;
     for (int i = 0; i < count; i++) {
-        const float d = prox_distance(localX, localY, localZ,
-            g_probeSnap[i].x, g_probeSnap[i].y, g_probeSnap[i].z);
-        if (d > OCCLUSION_PROBE_RANGE_M) {
+        const PlayerEntry* e = &g_probeSnap[i];
+        const float d = prox_distance(localX, localY, localZ, e->x, e->y, e->z);
+        float range = OCCLUSION_PROBE_RANGE_M;
+        if (hearKnown) {
+            range = voice_distance_clamp(e->voiceDistance, hearCap) + hearAdd + OCCLUSION_HEAR_MARGIN_M;
+            if (!(range <= OCCLUSION_PROBE_RANGE_MAX_M)) {
+                range = OCCLUSION_PROBE_RANGE_MAX_M; /* also catches NaN */
+            }
+        }
+        if (!(d <= range)) {
             continue;
         }
-        int slot = picked;
-        while (slot > 0 && pickDist[slot - 1] > d) {
-            slot--;
+        /* Talk class from TeamSpeak's talk status and the last played voice
+           block (098: a stuck "talking" flag without voice does not count). */
+        const unsigned long voiceAge = talk_state_voice_age_ms(e->clientID, nowMs);
+        int cls = OCC_CLASS_SILENT;
+        if (voiceAge <= TALK_VOICE_HOLD_MS && talk_state_is_talking(e->clientID)) {
+            cls = OCC_CLASS_TALK;
         }
-        if (slot >= OCCLUSION_MAX_PROBES) {
-            continue;
+        else if (voiceAge <= OCCLUSION_RECENT_TALK_MS) {
+            cls = OCC_CLASS_RECENT;
         }
-        const int last = (picked < OCCLUSION_MAX_PROBES) ? picked : OCCLUSION_MAX_PROBES - 1;
-        for (int k = last; k > slot; k--) {
-            pick[k] = pick[k - 1];
-            pickDist[k] = pickDist[k - 1];
+        const unsigned long interval = cls == OCC_CLASS_TALK ? OCCLUSION_INTERVAL_TALK_MS
+            : cls == OCC_CLASS_RECENT ? OCCLUSION_INTERVAL_RECENT_MS : OCCLUSION_INTERVAL_SILENT_MS;
+        /* Age of the last stored result; never probed counts as the cap. */
+        const long tick = InterlockedCompareExchange(&g_occTick[e->clientID], 0, 0); /* 16-bit ID */
+        unsigned long age = tick == 0 ? OCCLUSION_AGE_CAP_MS : occ_tick_age(tick, nowMs);
+        if (age > OCCLUSION_AGE_CAP_MS) {
+            age = OCCLUSION_AGE_CAP_MS;
         }
-        pick[slot] = i;
-        pickDist[slot] = d;
-        if (picked < OCCLUSION_MAX_PROBES) {
-            picked++;
+        OccProbeCand* c = &g_probeCand[ncand++];
+        c->idx = i;
+        c->dist = d;
+        c->urgency = (float)age / (float)interval;
+        c->cls = cls;
+        c->taken = 0;
+    }
+
+    /* Up to 16 candidates: list everybody, nearest first (same as before 109).
+       More: HEAD = nearest talking speakers (traced every tick, the mod gives the
+       first entries its fan), then the most overdue, with a few slots kept for
+       silent players so they are never starved. */
+    int pick[OCCLUSION_MAX_PROBES];
+    int picked = 0;
+    int headCount = 0;
+    if (ncand <= OCCLUSION_MAX_PROBES) {
+        for (int i = 0; i < ncand; i++) {
+            pick[picked++] = i;
         }
     }
+    else {
+        while (headCount < OCCLUSION_HEAD_SLOTS) {
+            const int h = occ_pick_head(ncand);
+            if (h < 0) {
+                break;
+            }
+            g_probeCand[h].taken = 1;
+            pick[picked++] = h;
+            headCount++;
+        }
+        for (int mode = 0; mode < 3 && picked < OCCLUSION_MAX_PROBES; mode++) {
+            int modePicked = 0;
+            while (picked < OCCLUSION_MAX_PROBES && (mode != 0 || modePicked < OCCLUSION_SILENT_SLOTS)) {
+                const int f = occ_pick_fill(ncand, mode);
+                if (f < 0) {
+                    break;
+                }
+                g_probeCand[f].taken = 1;
+                pick[picked++] = f;
+                modePicked++;
+            }
+        }
+    }
+    occ_sort_nearest(pick, 0, headCount);
+    occ_sort_nearest(pick, headCount, picked);
 
     int n = snprintf(out, (size_t)outSize, "{\"ok\":true,\"probe\":\"");
     if (n <= 0 || n >= outSize) {
         return 0;
     }
     for (int k = 0; k < picked; k++) {
-        const PlayerEntry* e = &g_probeSnap[pick[k]];
+        const PlayerEntry* e = &g_probeSnap[g_probeCand[pick[k]].idx];
         /* Plugin is Y-up (meters); Unreal is Z-up (centimeters). */
         const int w = snprintf(out + n, (size_t)(outSize - n), "%s%u,%ld,%ld,%ld",
             k ? ";" : "", (unsigned)e->clientID,
@@ -334,10 +497,49 @@ void occlusion_clear(void) {
         InterlockedExchange(&g_occRoom[i], 0);
         InterlockedExchange(&g_occRelayValid[i], 0);
         InterlockedIncrement(&g_occSeq[i]);
+        InterlockedExchange(&g_occForgot[i], 0);
         InterlockedExchange(&g_smTick[i], 0);
         InterlockedExchange(&g_smRelayKnown[i], 0);
     }
     LeaveCriticalSection(&g_occWriteLock);
+    InterlockedExchange(&g_hearKnown, 0); /* 109: next audio pass publishes them again */
+}
+
+static long occ_meters_to_cm(float meters) {
+    if (!(meters > 0.0f)) {
+        return 0; /* also NaN */
+    }
+    if (meters > 100000.0f) {
+        meters = 100000.0f;
+    }
+    return lroundf(meters * 100.0f);
+}
+
+void occlusion_set_hear_params(float voiceCap, float listenAdd) {
+    InterlockedExchange(&g_hearCapCm, occ_meters_to_cm(voiceCap));
+    InterlockedExchange(&g_hearAddCm, occ_meters_to_cm(listenAdd));
+    InterlockedExchange(&g_hearKnown, 1);
+}
+
+void occlusion_forget_client(unsigned int clientID, unsigned long long nowMs) {
+    if (clientID == 0 || clientID >= OCCLUSION_MAX_CLIENT_ID) {
+        return;
+    }
+    occ_write_lock(); /* single seqlock writer, as in occlusion_clear */
+    InterlockedExchange(&g_occForgot[clientID], (long)(unsigned long)(nowMs ? nowMs : 1ULL));
+    InterlockedIncrement(&g_occSeq[clientID]);
+    InterlockedExchange(&g_occTick[clientID], 0);
+    InterlockedExchange(&g_occPct[clientID], 0);
+    InterlockedExchange(&g_occKind[clientID], 0);
+    InterlockedExchange(&g_occRoom[clientID], 0);
+    InterlockedExchange(&g_occRelayValid[clientID], 0);
+    InterlockedIncrement(&g_occSeq[clientID]);
+    LeaveCriticalSection(&g_occWriteLock);
+    /* Smoothing state belongs to the callback thread (our caller): the next
+       call for this ID jumps straight to its target instead of fading from the
+       previous occupant's values. */
+    InterlockedExchange(&g_smTick[clientID], 0);
+    InterlockedExchange(&g_smRelayKnown[clientID], 0);
 }
 
 void occlusion_set_enabled(int enabled) {

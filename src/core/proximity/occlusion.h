@@ -19,15 +19,37 @@
  * Thread contract:
  *   - occlusion_store_from_text / occlusion_format_probes: HTTP listener
  *     thread only (format uses a module-static snapshot buffer).
+ *   - occlusion_forget_client / occlusion_set_hear_params: TS callback thread
+ *     (109). Writers (store, clear, forget) share one writer lock.
  *   - occlusion_get: any thread (single atomic reads, no lock).
  *   - occlusion_apply: pure function.
  *   Never calls the TS API, never takes a lock held by the audio thread.
  */
 
 #define OCCLUSION_MAX_CLIENT_ID 65536  /* mirrors TS3_MAX_CLIENT_ID (core must not include ts/) */
-#define OCCLUSION_STALE_MS      1000   /* older values count as "no occlusion" */
-#define OCCLUSION_MAX_PROBES    16
-#define OCCLUSION_PROBE_RANGE_M 60.0f
+/* 109: a value is fully valid for OCCLUSION_STALE_MS, then fades out linearly
+   until OCCLUSION_HOLD_END_MS (amount and room scaled down), then counts as
+   "no occlusion". 2 s because silent speakers are only re-probed about once a
+   second (rotation below); the fade bridges short hitches of the game. */
+#define OCCLUSION_STALE_MS      2000
+#define OCCLUSION_HOLD_END_MS   5000
+#define OCCLUSION_MAX_PROBES    16     /* probes per reply (reply buffer 640 B, mod ray budget) */
+#define OCCLUSION_PROBE_RANGE_M 60.0f  /* fallback range while the hear range is unknown */
+/* 109: probe selection for big crowds (100+ players). Candidates are players the
+   listener can hear: clamped voice distance + listen bonus + margin (= the audio
+   exit hysteresis), capped at OCCLUSION_PROBE_RANGE_MAX_M. Of the 16 slots the
+   first OCCLUSION_HEAD_SLOTS go to the nearest talking speakers (traced every
+   tick, fan in the mod); the rest rotate by "most overdue first", with
+   OCCLUSION_SILENT_SLOTS kept for silent players. */
+#define OCCLUSION_HEAR_MARGIN_M     10.0f /* keep equal to TS3_AUDIO_EXIT_MARGIN_M (ts3_proximity_audio.c) */
+#define OCCLUSION_PROBE_RANGE_MAX_M 100.0f
+#define OCCLUSION_HEAD_SLOTS        4
+#define OCCLUSION_SILENT_SLOTS      2
+#define OCCLUSION_RECENT_TALK_MS    2000  /* voice played this recently = "just talked" */
+#define OCCLUSION_INTERVAL_TALK_MS   100  /* wanted refresh age per class */
+#define OCCLUSION_INTERVAL_RECENT_MS 250
+#define OCCLUSION_INTERVAL_SILENT_MS 1000
+#define OCCLUSION_AGE_CAP_MS        5000  /* never probed counts as this old */
 #define OCCLUSION_FULL_GAIN     0.25f  /* gain multiplier at 100 % (~ -12 dB) */
 #define OCCLUSION_FULL_CUTOFF   900.0f /* lowpass cutoff (Hz) at 100 % */
 #define OCCLUSION_MIN_CUTOFF    250.0f /* lowest cutoff, also with OcclusionIntensity > 100 */
@@ -41,7 +63,8 @@
    Returns the number of stored entries, -1 when the body has no "OCC=" key. */
 int occlusion_store_from_text(const char* body, unsigned long long nowMs);
 
-/* Occlusion 0..1 for a client; 0 when unknown, out of range or stale. */
+/* Occlusion 0..1 for a client; 0 when unknown or out of range; fades out
+   between OCCLUSION_STALE_MS and OCCLUSION_HOLD_END_MS (109). */
 float occlusion_get(unsigned int clientID, unsigned long long nowMs);
 
 /* ---- v2 (072) ------------------------------------------------------------ */
@@ -123,9 +146,24 @@ float occlusion_get_reverb(void);      /* percent / 100 */
 void occlusion_apply(float occ, float strength, float* gain, float* cutoffHz);
 
 /* Write the probe JSON response for a listener at plugin coordinates
-   (meters, Y-up). Returns bytes written (0 on error / too small buffer). */
+   (meters, Y-up). Returns bytes written (0 on error / too small buffer).
+   109: at most OCCLUSION_MAX_PROBES entries, chosen as described at
+   OCCLUSION_HEAD_SLOTS; with up to 16 candidates every one of them is listed
+   (nearest first), as before. nowMs = GetTickCount64(). HTTP listener thread. */
 int occlusion_format_probes(char* out, int outSize,
-    float localX, float localY, float localZ);
+    float localX, float localY, float localZ, unsigned long long nowMs);
+
+/* 109: the listener's audio limits, published by the audio pass (callback
+   thread) so the probe selection (HTTP thread) uses the same hear range as the
+   audio: voiceCap = largest legal announced distance (0 = no cap), listenAdd =
+   listener bonus in meters. Until the first call the old 60 m rule is used. */
+void occlusion_set_hear_params(float voiceCap, float listenAdd);
+
+/* 109: forget one client's values and smoothing (left the server / evicted),
+   so a reused client ID does not inherit them. OCC entries for this ID that
+   arrive within 500 ms afterwards (a reply the mod built before) are dropped.
+   TS callback thread only (takes the writer lock; never the audio thread). */
+void occlusion_forget_client(unsigned int clientID, unsigned long long nowMs);
 
 /* Forget all stored values (unit tests, disconnect). */
 void occlusion_clear(void);
