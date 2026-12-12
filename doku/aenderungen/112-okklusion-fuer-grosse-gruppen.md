@@ -61,7 +61,7 @@ Dazu:
 | 25 Sprecher, 75 still | 84 ohne Wert | Sprecher ≤ 0,3 s, Stille ≤ 1,5 s |
 | 50 Sprecher, 50 still | 84 ohne Wert | Sprecher ≤ 0,5 s, Stille ≤ 2,5 s (leicht ausgeblendet) |
 | alle 100 reden | 84 ohne Wert | jeder ≤ 0,8 s |
-| Strahlen pro Takt in der Mod | ≤ 57 | ≤ 57 (unverändert) |
+| Strahlen pro vollem Takt in der Mod | bis ca. 145 (gerechnet) | unverändert |
 | Antwortgröße | ≤ 640 Bytes | ≤ 640 Bytes (Test: 555 im schlimmsten Fall) |
 | Flüsterer weit weg | belegt einen Platz | kommt nicht in Frage |
 | Rufer über 60 m | nie geprüft | geprüft (bis 100 m) |
@@ -127,5 +127,23 @@ Spieler hinter einer Wand gedämpft und freie Spieler frei sind.
   hin, einer vom Sprecher zurück). Bei 3 Wänden ist das die ganze Strecke inklusive Luft dazwischen; Wände
   zählen kann sie nicht. Eine Liste „Wand 1, Luft, Wand 2, …“ wäre möglich (schrittweise Strahlen von beiden
   Seiten), braucht aber Mod- **und** Protokolländerung (v3-Eintrag). Eigenes Paket, Entscheidung beim Owner.
-- **OccBudget:** Legt fest, wie viele Sprecher den teuren Fächer (bis ~30 Strahlen mit Raum und Umweg) bekommen
-  und wer nur einen Strahl. Bei wenigen Spielern greift es nie; in Mengen begrenzt es die Kosten pro Takt.
+- **Strahlenzahl (Korrektur 2026-12-12):** Die früher genannten „≤ 57 Strahlen pro Takt“ stammen aus 071 (vor v2).
+  Aus dem Asset gezählt: eigener Raum 9, je Fächer-Sprecher bis 6 + 9 (Raum) + 16 (Umweg), übrige Sprecher je 1,
+  dazu 3 → mit 4 Fächern grob 9 + 4 × 31 + 12 ≈ 145 im schlimmsten Fall. Gerechnet, nicht gemessen; 8.0.29 ändert
+  daran nichts. Gemessen ist nur der Editor-Test (PIE, mit Python-Aufwand): 5–14 µs pro Strahl, 0,40 ms pro Takt
+  mit 6 Sprechern (061, 074) — im echten Spiel noch nicht.
+- **Mod sendet das Ergebnis wiederholt:** `OccString` wird von jedem Positions-POST mitgeschickt, bis der nächste
+  Okklusions-Takt es ersetzt. Das Plugin setzt bei jedem Speichern die Zeit neu; das „Alter“ eines Werts ist also
+  die Zeit seit dem letzten POST, der ihn enthielt (bis ca. 100 ms zu optimistisch). Die Rotation funktioniert
+  trotzdem: Wer nicht mehr auf der Liste steht, fällt beim nächsten Takt aus `OccString` heraus. Offen: ob der
+  schnelle Zwischentakt (nur die nächsten `OccFast`) `OccString` kürzt.
+- **Zuordnung:** Laut Asset nimmt die Mod die Client-ID aus demselben Listeneintrag, den sie gerade prüft, und gibt die
+  Fächer nach Listenposition (keine eigene Sortierung). Die neue Reihenfolge (Sprecher zuerst) passt also; im Spiel
+  noch bestätigen.
+- **OccBudget:** Legt fest, wie viele Sprecher den teuren Fächer (bis ~31 Strahlen mit Raum und Umweg) bekommen
+  und wer nur einen Strahl. Bei wenigen Spielern greift es nie; in Mengen begrenzt es die Kosten pro Takt. Der Rest
+  wird nicht „verschoben“ (so stand es im Plan 072), sondern bekommt je einen Strahl.
+- **Asynchrone Strahlen (mehrere Kerne):** Im normalen Engine-Blueprint gibt es keinen Knoten dafür (UE 5.8.2, nur C++).
+  Funcom liefert im eigenen Plugin „Dreamworld“ einen Knoten `AsyncLineTraceByChannel` mit, auch im fertigen Spiel —
+  aber als veraltet markiert („Conan Exiles doesn't use the async scene“), Rückgabe-Pins unbekannt, ungetestet.
+  Nur als Versuch in einer DevKit-Kopie sinnvoll, und erst wenn eine Messung zeigt, dass die Strahlen wirklich stören.
