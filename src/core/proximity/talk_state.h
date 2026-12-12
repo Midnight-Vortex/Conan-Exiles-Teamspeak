@@ -41,6 +41,12 @@ int talk_state_local(void);
 /* 1 while a (remote) client is talking; 0 for unknown / out of range IDs. */
 int talk_state_is_talking(unsigned int clientID);
 
+/* 112: ms since a voice block of this (remote) client was last played, 0 when
+   the block is newer than nowMs, TALK_VOICE_AGE_NEVER when never / unknown ID.
+   Any thread (atomic read). */
+#define TALK_VOICE_AGE_NEVER 0xFFFFFFFFUL
+unsigned long talk_state_voice_age_ms(unsigned int clientID, unsigned long long nowMs);
+
 /* Forget one client (left the server / channel). */
 void talk_state_clear_client(unsigned int clientID);
 

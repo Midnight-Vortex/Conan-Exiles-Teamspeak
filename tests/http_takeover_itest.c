@@ -70,12 +70,14 @@ int occlusion_store_from_text(const char* text, unsigned long long nowMs) {
     return -1;
 }
 
-int occlusion_format_probes(char* out, int outSize, float x, float y, float z) {
+int occlusion_format_probes(char* out, int outSize, float x, float y, float z,
+    unsigned long long nowMs) {
     (void)out;
     (void)outSize;
     (void)x;
     (void)y;
     (void)z;
+    (void)nowMs;
     return 0;
 }
 

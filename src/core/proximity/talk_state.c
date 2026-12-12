@@ -53,6 +53,20 @@ static int talk_state_voice_recent(unsigned int clientID, unsigned long long now
     return age <= TALK_VOICE_HOLD_MS || age >= 0x80000000UL;
 }
 
+unsigned long talk_state_voice_age_ms(unsigned int clientID, unsigned long long nowMs) {
+    if (clientID == 0 || clientID >= TALK_STATE_MAX_CLIENT_ID) {
+        return TALK_VOICE_AGE_NEVER;
+    }
+    const unsigned long t = (unsigned long)InterlockedCompareExchange(&g_voiceTick[clientID], 0, 0);
+    if (t == 0) {
+        return TALK_VOICE_AGE_NEVER;
+    }
+    const unsigned long age = ((unsigned long)(nowMs & 0xFFFFFFFFULL) - t) & 0xFFFFFFFFUL;
+    /* A block newer than the caller's clock read (a few ms) counts as age 0;
+       everything else is a real age (no 24.8-day wrap to "just now"). */
+    return age >= 0xFFFF0000UL ? 0 : age;
+}
+
 int talk_state_local(void) {
     return InterlockedCompareExchange(&g_localTalk, 0, 0) != 0;
 }

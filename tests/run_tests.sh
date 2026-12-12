@@ -81,7 +81,8 @@ run_suite occlusion_test \
     src/core/proximity/occlusion.c \
     src/core/proximity/occlusion_params.c \
     src/core/proximity/player_table.c \
-    src/core/proximity/proximity_math.c
+    src/core/proximity/proximity_math.c \
+    src/core/proximity/talk_state.c
 
 # V8.3 — pure PCM-ownership decision helper (render_state_needs_reinit).
 # Includes ts3_proximity_audio.h only; the TS SDK header needs -Isdk/include.
@@ -168,7 +169,8 @@ run_suite audio_pcm_test \
     src/core/proximity/proximity_math.c \
     src/core/proximity/zone_resolve.c \
     src/core/proximity/occlusion.c \
-    src/core/proximity/occlusion_params.c
+    src/core/proximity/occlusion_params.c \
+    src/core/proximity/talk_state.c
 
 # 082 — CEVER version table (tombstones) + move return codes. Header-only, needs -Isdk/include for anyID.
 run_suite adapter_lifecycle_test \
