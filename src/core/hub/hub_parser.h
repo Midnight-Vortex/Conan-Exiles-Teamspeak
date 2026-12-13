@@ -126,6 +126,8 @@ typedef struct HubSettings {
     float occDiffraction;        /* 072: strength of the around-the-corner curve, 0..300 % */
     float occReverb;             /* 072: echo from the mod's room factor (no zone), 0..200 %, default 100 */
     float caveReverb;            /* 095: echo strength inside Reverb=True zones, 0..200 %, default 70 */
+    float occDoorPct;            /* 113: a door counts as this much of a wall, 0..100 %, default 60 */
+    float occWallMax;            /* 113: cap for several walls, 100..400 % of one wall, default 250 */
     int occModParams[OCCLUSION_MOD_PARAM_COUNT]; /* 072: forwarded to the mod (occcfg) */
     char ingameChannelPassword[HUB_PASSWORD_LEN];
 

@@ -365,6 +365,7 @@ void server_profile_apply(const HubSettings* settings) {
     occlusion_set_intensity(settings->occlusionIntensity); /* 069 */
     occlusion_set_sound_params(settings->occAttackMs, settings->occReleaseMs,
         settings->occDiffraction, settings->occReverb); /* 072 */
+    occlusion_set_wall_params(settings->occDoorPct, settings->occWallMax); /* 113 */
     occlusion_set_mod_params(settings->occModParams);  /* 072: forwarded as occcfg */
     InterlockedExchange(&g_profileActive, 1);
     LeaveCriticalSection(&g_profileLock);
@@ -382,7 +383,7 @@ void server_profile_apply(const HubSettings* settings) {
     }
 
     log_write("PROFILE: applied - maxVol=%.2f whisper=%.0f..%.0f normal=%.0f..%.0f "
-        "shout=%.0f..%.0f forceMute=%d forceAutoChan=%d forceSpeakers=%d nickRand=%d realistic=%d filter=%.0f hrtf=%d occlusion=%d occIntensity=%.0f occAtk=%.0f occRel=%.0f occDiff=%.0f occRev=%.0f "
+        "shout=%.0f..%.0f forceMute=%d forceAutoChan=%d forceSpeakers=%d nickRand=%d realistic=%d filter=%.0f hrtf=%d occlusion=%d occIntensity=%.0f occAtk=%.0f occRel=%.0f occDiff=%.0f occRev=%.0f occDoor=%.0f occWallMax=%.0f occWalls=%d "
         "pw=%s zones=%d races=%d localRace=%d defaults=%d",
         settings->audioMaxVolume,
         settings->minWhisper, settings->maxWhisper,
@@ -393,6 +394,7 @@ void server_profile_apply(const HubSettings* settings) {
         settings->realisticAudio, settings->filterIntensity, settings->enableHrtf,
         settings->enableOcclusion, settings->occlusionIntensity,
         settings->occAttackMs, settings->occReleaseMs, settings->occDiffraction, settings->occReverb,
+        settings->occDoorPct, settings->occWallMax, settings->occModParams[12],
         settings->ingameChannelPassword[0] ? "yes" : "no",
         settings->zoneCount, settings->raceCount, raceIndex,
         settings->defaults.enabled);
@@ -770,5 +772,6 @@ void server_profile_reset(void) {
     occlusion_set_intensity((float)OCCLUSION_INTENSITY_DEFAULT);
     occlusion_set_sound_params((float)OCCLUSION_ATTACK_MS_DEFAULT, (float)OCCLUSION_RELEASE_MS_DEFAULT,
         (float)OCCLUSION_DIFFRACTION_DEFAULT, (float)OCCLUSION_REVERB_DEFAULT);
+    occlusion_set_wall_params((float)OCCLUSION_DOOR_PCT_DEFAULT, (float)OCCLUSION_WALL_MAX_DEFAULT); /* 113 */
     occlusion_set_mod_params(NULL);
 }

@@ -378,6 +378,16 @@ static void test_hrtf_switch(void) {
     CHECK(s.caveReverb == 200.0f, "CaveReverb clamped to 200, case-insensitive key");
     hub_parse_settings("[GLOBAL]\nCaveReverb=-5\n", &s);
     CHECK(s.caveReverb == 0.0f, "negative CaveReverb -> 0");
+
+    /* 113: wall list keys */
+    hub_parse_settings("[GLOBAL]\nRealisticAudio=True\n", &s);
+    CHECK(s.occDoorPct == 60.0f && s.occWallMax == 250.0f && s.occModParams[12] == 3 && s.occModParams[13] == 1,
+        "113 defaults: OcclusionDoorPct 60, OcclusionWallMax 250, OccWalls 3, OccSplit 1");
+    hub_parse_settings("[GLOBAL]\nOcclusionDoorPct=150\nOcclusionWallMax=50\nOccWalls=9\nOccSplit=0\n", &s);
+    CHECK(s.occDoorPct == 100.0f && s.occWallMax == 100.0f && s.occModParams[12] == 4 && s.occModParams[13] == 0,
+        "113 keys clamped (door 100, wall max at least 100, OccWalls 4) and OccSplit=0 kept");
+    hub_parse_settings("[GLOBAL]\nOcclusionDoorPct=0\nOcclusionWallMax=999\n", &s);
+    CHECK(s.occDoorPct == 0.0f && s.occWallMax == 400.0f, "113: door 0 allowed, wall max clamped to 400");
 }
 
 static void test_decimal_comma(void) {

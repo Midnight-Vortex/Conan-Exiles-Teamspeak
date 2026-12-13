@@ -26,6 +26,8 @@ static const OccModParam k_occModParams[OCCLUSION_MOD_PARAM_COUNT] = {
     { "OccThin",           80,   0,  100 },
     { "OccBudget",         60,  20,  200 },
     { "OccFast",            2,   0,    4 },
+    { "OccWalls",           3,   0,    4 }, /* 113: walls measured per fan speaker, 0 = off */
+    { "OccSplit",           1,   0,    1 }, /* 113: spread the traces over the two 20 Hz ticks */
 };
 
 const char* occlusion_mod_param_name(int index) {

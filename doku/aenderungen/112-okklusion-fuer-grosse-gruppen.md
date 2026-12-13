@@ -142,8 +142,24 @@ Spieler hinter einer Wand gedämpft und freie Spieler frei sind.
   noch bestätigen.
 - **OccBudget:** Legt fest, wie viele Sprecher den teuren Fächer (bis ~31 Strahlen mit Raum und Umweg) bekommen
   und wer nur einen Strahl. Bei wenigen Spielern greift es nie; in Mengen begrenzt es die Kosten pro Takt. Der Rest
-  wird nicht „verschoben“ (so stand es im Plan 072), sondern bekommt je einen Strahl.
+  wird nicht „verschoben“ (so stand es im Plan 072), sondern bekommt je einen Strahl. **Wichtig:** Die Mod rechnet
+  `OccBudget` 15..60 in 1..4 Fächer um; Werte über 60 bringen nichts (auch 200 = 4 Fächer). Sinnvoller Vergleich: 20 gegen 60.
 - **Asynchrone Strahlen (mehrere Kerne):** Im normalen Engine-Blueprint gibt es keinen Knoten dafür (UE 5.8.2, nur C++).
   Funcom liefert im eigenen Plugin „Dreamworld“ einen Knoten `AsyncLineTraceByChannel` mit, auch im fertigen Spiel —
   aber als veraltet markiert („Conan Exiles doesn't use the async scene“), Rückgabe-Pins unbekannt, ungetestet.
   Nur als Versuch in einer DevKit-Kopie sinnvoll, und erst wenn eine Messung zeigt, dass die Strahlen wirklich stören.
+- **Async-Test im DevKit (2026-12-12, PIE, Karte AlmostEmpty, nichts gespeichert):**
+  - `AsyncLineTraceByChannelProxy` ist eine Unterklasse von `BlueprintAsyncActionBase`. Im Blueprint wird daraus ein
+    Async-Knoten mit dem Ausgang **On Completion** und den Werten **Out Hit** (volles HitResult) und **Was Hit**.
+    Python zeigt die Fabrik-Funktion nicht an (typisch für Async-Knoten); aufrufbar ist sie trotzdem.
+  - Er **funktioniert**: 200 und danach 1000 Aufrufe → alle Ergebnisse kamen **im nächsten Frame** an, jeder mit Treffer.
+    Auch Treffpunkt und Actor sind gleich wie beim normalen `LineTraceSingle` (Landschaft, z = 256 cm). Ein
+    `Activate`-Aufruf ist nicht nötig; der Strahl startet beim Aufruf. Kanal im Test: `ECC_Camera`.
+  - Nicht gemessen: wie viel Game-Thread-Zeit er wirklich spart. Die Python-Zeiten (37–54 µs pro Async-Aufruf gegen
+    8,5 µs pro normalem Strahl) messen vor allem den Python-Aufwand. Jeder Aufruf legt außerdem ein eigenes Objekt
+    an, also bei ~145 Strahlen pro Takt einige tausend Objekte pro Sekunde für die Speicherbereinigung.
+  - **Im Blueprint-Menü fehlt er:** Die Knotensuche (Rechtsklick-Menü, geprüft mit ConanMCP 2.2.2-intern.9
+    `list_available_nodes`/`find_blueprint_node` im Streamer-Blueprint) findet zu „async trace“ nur die Cast-Knoten,
+    nicht den Trace selbst — veraltete Knoten blendet der Editor aus. Einbauen ginge nur über Umwege (Knoten als Text
+    einfügen oder per Skript setzen), ungetestet; und Funcom kann einen veralteten Knoten jederzeit entfernen.
+  - Nicht geprüft: ob er im echten Spiel (gekochte Mod) genauso arbeitet.

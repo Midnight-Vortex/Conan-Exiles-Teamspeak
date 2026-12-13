@@ -412,8 +412,8 @@ static void test_v2(void) {
     char buf[256] = "{\"ok\":true,\"probe\":\"5,1,2,3\"}";
     occlusion_set_mod_params(NULL);
     CHECK(occlusion_append_cfg_json(buf, (int)sizeof(buf))
-        && strcmp(buf, "{\"ok\":true,\"probe\":\"5,1,2,3\",\"occcfg\":\"2,80,150,400,150,300,30,60,60,70,80,60,2\"}") == 0,
-        "occcfg appended with defaults");
+        && strcmp(buf, "{\"ok\":true,\"probe\":\"5,1,2,3\",\"occcfg\":\"3,80,150,400,150,300,30,60,60,70,80,60,2,3,1\"}") == 0,
+        "113: occcfg v3 appended with defaults (first 12 values unchanged, then OccWalls 3, OccSplit 1)");
     char small[40] = "{\"ok\":true,\"probe\":\"5,1,2,3\"}";
     CHECK(!occlusion_append_cfg_json(small, (int)sizeof(small)) && strcmp(small, "{\"ok\":true,\"probe\":\"5,1,2,3\"}") == 0,
         "too small buffer -> untouched");
@@ -423,10 +423,14 @@ static void test_v2(void) {
     }
     v[0] = 120;
     v[11] = 4;
+    v[12] = 0;
     occlusion_set_mod_params(v);
     char buf2[256] = "{\"ok\":true}";
-    CHECK(occlusion_append_cfg_json(buf2, (int)sizeof(buf2)) && strstr(buf2, "\"2,120,150,") && strstr(buf2, ",60,4\"}"),
+    CHECK(occlusion_append_cfg_json(buf2, (int)sizeof(buf2)) && strstr(buf2, "\"3,120,150,") && strstr(buf2, ",60,4,0,1\"}"),
         "occcfg follows the set values");
+    CHECK(occlusion_mod_param_clamp(12, 9.0) == 4 && occlusion_mod_param_clamp(13, 5.0) == 1
+        && strcmp(occlusion_mod_param_name(12), "OccWalls") == 0 && strcmp(occlusion_mod_param_name(13), "OccSplit") == 0,
+        "113: OccWalls 0..4, OccSplit 0..1");
     CHECK(occlusion_mod_param_clamp(0, 999.0) == 200 && occlusion_mod_param_clamp(10, 1.0) == 20
         && occlusion_mod_param_clamp(5, 33.6) == 34, "mod params clamped + rounded");
     occlusion_set_mod_params(NULL);
@@ -438,6 +442,74 @@ static void test_v2(void) {
         (float)OCCLUSION_DIFFRACTION_DEFAULT, (float)OCCLUSION_REVERB_DEFAULT);
 }
 
+
+/* 113: v3 wall list -> strength multiplier for the kind-T curve. */
+static void test_walls_v3(void) {
+    occlusion_clear();
+    occlusion_set_wall_params((float)OCCLUSION_DOOR_PCT_DEFAULT, (float)OCCLUSION_WALL_MAX_DEFAULT);
+    int n = -1;
+    CHECK(feq(occlusion_wall_strength("23S", &n), 1.0f) && n == 1, "113: one ordinary stone wall (23 cm) = exactly 1");
+    CHECK(feq(occlusion_wall_strength("40S;99:5", &n), 1.0f) && n == 1, "113: 40 cm still 1, stops at ';'");
+    CHECK(feq(occlusion_wall_strength("23S/277/23S", &n), 2.0f) && n == 2, "113: two walls with air between = 2");
+    CHECK(feq(occlusion_wall_strength("19D", &n), 0.6f) && n == 1, "113: a door = OcclusionDoorPct (60 %)");
+    CHECK(feq(occlusion_wall_strength("80S", &n), 1.5f) && n == 1, "113: 80 cm = one doubling over 40 cm -> 1.5");
+    CHECK(feq(occlusion_wall_strength("258S", &n), 2.0f) && n == 1, "113: castle wall 258 cm -> thickness factor capped at 2");
+    CHECK(feq(occlusion_wall_strength("23W", &n), 0.8f), "113: wood 0.8");
+    CHECK(feq(occlusion_wall_strength("23S/50/23S/50/23S", &n), 2.5f) && n == 3, "113: three walls capped at OcclusionWallMax 250 %");
+    CHECK(feq(occlusion_wall_strength("", &n), 1.0f) && n == 0, "113: empty list -> neutral 1, no walls");
+    CHECK(feq(occlusion_wall_strength("abc", &n), 1.0f) && n == 0, "113: garbage -> neutral 1");
+    CHECK(feq(occlusion_wall_strength("23S//23S", &n), 2.0f) && n == 2, "113: empty gap still counts the second wall");
+    CHECK(feq(occlusion_wall_strength("-5S", &n), 1.0f) && n == 0, "113: a sign is malformed -> neutral");
+    CHECK(feq(occlusion_wall_strength("23S/", &n), 1.0f) && n == 1, "113: trailing slash keeps the first wall");
+    occlusion_set_wall_params(0.0f, 250.0f);
+    CHECK(feq(occlusion_wall_strength("19D", &n), 0.0f) && n == 1, "113: OcclusionDoorPct 0 -> a door does not muffle");
+    { OcclusionInfo di; occlusion_store_from_text("OCC=54:80:T:0:0,0,0:19D", 9000ULL);
+      CHECK(occlusion_get_info(54, 9000ULL, &di) && di.wallCount == 1 && feq(di.wallStrength, 0.0f), "113: door at 0 % is stored as 0, not read back as 1"); }
+    occlusion_set_wall_params((float)OCCLUSION_DOOR_PCT_DEFAULT, (float)OCCLUSION_WALL_MAX_DEFAULT);
+    CHECK(feq(occlusion_wall_strength("23", &n), 1.0f) && n == 1, "113: no material letter = stone");
+    occlusion_set_wall_params(100.0f, 400.0f);
+    CHECK(feq(occlusion_wall_strength("19D", &n), 1.0f), "113: OcclusionDoorPct 100 -> a door counts as a full wall");
+    CHECK(feq(occlusion_wall_strength("23S/50/23S/50/23S", &n), 3.0f), "113: OcclusionWallMax 400 -> three walls = 3");
+    occlusion_set_wall_params(10.0f, 50.0f);
+    CHECK(feq(occlusion_wall_strength("23S/50/23S", &n), 1.0f), "113: OcclusionWallMax never below one wall (100 %)");
+    occlusion_set_wall_params((float)OCCLUSION_DOOR_PCT_DEFAULT, (float)OCCLUSION_WALL_MAX_DEFAULT);
+
+    /* Stored per client through the OCC v3 entry. */
+    OcclusionInfo info;
+    CHECK(occlusion_store_from_text("OCC=51:80:T:20:0,0,0:23S/277/23S;52:80:T:20:0,0,0;53:60:T:0:0,0,0:19D", 9000ULL) == 3,
+        "113: v3 entries stored (with and without wall list)");
+    CHECK(occlusion_get_info(51, 9000ULL, &info) && info.wallCount == 2 && feq(info.wallStrength, 2.0f) && feq(info.amount, 0.8f),
+        "113: wall list read, amount unchanged");
+    CHECK(occlusion_get_info(52, 9000ULL, &info) && info.wallCount == 0 && feq(info.wallStrength, 1.0f), "113: v2 entry -> neutral 1");
+    CHECK(occlusion_get_info(53, 9000ULL, &info) && info.wallCount == 1 && feq(info.wallStrength, 0.6f), "113: door entry");
+    CHECK(!occlusion_get_info(99, 9000ULL, &info) && feq(info.wallStrength, 1.0f), "113: unknown client -> neutral 1");
+    occlusion_forget_client(51, 9000ULL);
+    CHECK(!occlusion_get_info(51, 9000ULL, &info) && info.wallCount == 0, "113: forget clears the wall data");
+    occlusion_store_from_text("OCC=52:80:T:20:0,0,0:23S/50/23S", 9100ULL);
+    occlusion_store_from_text("OCC=52:80:T:20:0,0,0", 9200ULL);
+    CHECK(occlusion_get_info(52, 9200ULL, &info) && info.wallCount == 0 && feq(info.wallStrength, 1.0f),
+        "113: a later entry without walls resets the wall data");
+
+    /* Bit identity: one ordinary wall sounds exactly like 8.0.29. */
+    float ga = 1.0f, ca = 19000.0f, gb = 1.0f, cb = 19000.0f;
+    occlusion_apply(0.8f, 1.0f, &ga, &ca);
+    occlusion_apply(0.8f, 1.0f * occlusion_wall_strength("23S", &n), &gb, &cb);
+    CHECK(ga == gb && ca == cb, "113: one ordinary wall -> bit-identical gain and cutoff");
+    float g2 = 1.0f, c2 = 19000.0f;
+    occlusion_apply(0.8f, occlusion_wall_strength("23S/277/23S", &n), &g2, &c2);
+    CHECK(g2 < ga && c2 <= ca, "113: two walls -> quieter and duller than one");
+
+    /* Request size: 16 worst-case v3 entries fit the plugin's 4096-byte request. */
+    char body[4096];
+    int len = snprintf(body, sizeof(body), "{\"x\":-9999999,\"y\":-9999999,\"z\":-9999999,\"yaw\":359.99} OCC=");
+    for (int i = 0; i < 16; i++) {
+        len += snprintf(body + len, sizeof(body) - (size_t)len, "%s%d:100:T:100:-9999999,-9999999,-9999999:999S/9999/999S/9999/999S/9999/999S",
+            i ? ";" : "", 65000 + i);
+    }
+    printf("       16 worst-case v3 entries: %d bytes\n", len);
+    CHECK(len < 4096 - 400, "113: 16 worst-case v3 entries + headers stay below the 4096-byte request buffer");
+    occlusion_clear();
+}
 /* 072 B2 + B1 */
 static void test_diffraction_and_smoothing(void) {
     float g = 1.0f, c = 19000.0f;
@@ -452,8 +524,8 @@ static void test_diffraction_and_smoothing(void) {
 
     occlusion_clear();
     occlusion_set_sound_params(500.0f, 250.0f, 100.0f, 100.0f);
-    OcclusionInfo t = { 0.8f, OCCLUSION_KIND_TRANSMIT, 0.0f, 0, 0.0f, 0.0f, 0.0f };
-    OcclusionInfo n = { 0.0f, OCCLUSION_KIND_NONE, 0.0f, 0, 0.0f, 0.0f, 0.0f };
+    OcclusionInfo t = { 0.8f, OCCLUSION_KIND_TRANSMIT, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1.0f, 0 };
+    OcclusionInfo n = { 0.0f, OCCLUSION_KIND_NONE, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1.0f, 0 };
     OcclusionSmoothed sm;
     occlusion_smooth(41, 10000ULL, &t, 0.25f, 900.0f, &sm);
     CHECK(feq(sm.gain, 0.25f) && fabsf(sm.cutoffHz - 900.0f) < 1.0f, "first call jumps to the target");
@@ -466,17 +538,17 @@ static void test_diffraction_and_smoothing(void) {
     occlusion_smooth(41, 13000ULL, &n, 1.0f, 19000.0f, &sm);
     CHECK(feq(sm.gain, 1.0f), "after > 2 s without calls -> jumps to the target");
 
-    OcclusionInfo d = { 0.3f, OCCLUSION_KIND_DIFFRACT, 0.5f, 1, 4.0f, 1.5f, -2.0f };
+    OcclusionInfo d = { 0.3f, OCCLUSION_KIND_DIFFRACT, 0.5f, 1, 4.0f, 1.5f, -2.0f, 1.0f, 0 };
     occlusion_smooth(42, 20000ULL, &d, 0.9f, 4000.0f, &sm);
     CHECK(sm.relayKnown && feq(sm.relayWeight, 1.0f) && feq(sm.relayX, 4.0f) && feq(sm.relayZ, -2.0f), "D: relay weight 1, point kept");
     /* review 2026-10-20: another opening -> the relay point glides instead of jumping */
-    OcclusionInfo d2 = { 0.3f, OCCLUSION_KIND_DIFFRACT, 0.5f, 1, 8.0f, 1.5f, -2.0f };
+    OcclusionInfo d2 = { 0.3f, OCCLUSION_KIND_DIFFRACT, 0.5f, 1, 8.0f, 1.5f, -2.0f, 1.0f, 0 };
     occlusion_smooth(42, 20050ULL, &d2, 0.9f, 4000.0f, &sm);
     CHECK(sm.relayX > 4.0f && sm.relayX < 8.0f && feq(sm.relayZ, -2.0f), "new relay point is approached smoothly");
     occlusion_smooth(42, 20100ULL, &n, 1.0f, 19000.0f, &sm);
     CHECK(sm.relayKnown && sm.relayWeight < 1.0f && sm.relayWeight > 0.0f, "after D the direction fades back with the old point");
 
-    OcclusionInfo in1 = { 0.0f, OCCLUSION_KIND_NONE, 1.0f, 0, 0.0f, 0.0f, 0.0f };
+    OcclusionInfo in1 = { 0.0f, OCCLUSION_KIND_NONE, 1.0f, 0, 0.0f, 0.0f, 0.0f, 1.0f, 0 };
     occlusion_smooth(43, 40000ULL, &in1, 1.0f, 19000.0f, &sm);
     CHECK(feq(sm.room, 1.0f), "B4: room starts at the target");
     occlusion_smooth(43, 40100ULL, &n, 1.0f, 19000.0f, &sm);
@@ -504,6 +576,7 @@ int main(void) {
     test_probes();
     test_probe_selection();
     test_crowd();
+    test_walls_v3();
     if (g_failures) {
         printf("FAILED: %d check(s)\n", g_failures);
         return 1;
