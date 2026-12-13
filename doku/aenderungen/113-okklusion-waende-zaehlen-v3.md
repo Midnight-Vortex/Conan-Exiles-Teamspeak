@@ -93,6 +93,20 @@ etwas blockiert.
   ohne Aufteilung wie bisher (`200,201` / alle).
 - **Offen:** Test im echten Spiel nach dem Kochen (`OcclusionDebug=1`, Zeile `OCC-DBG ... walls=2 wallS=2.00`).
 
+### Codex-Review (2026-12-13)
+
+- **Plugin-Code** (Diff `bfefc18..e6a9a29`): Runde 1 **APPROVED**, keine Funde.
+- **Mod-Logik** (Blueprint als Text exportiert): Runde 1 REVISE mit zwei echten Fehlern in `OccWalls`, behoben und
+  in PIE nachgetestet, Runde 2 **APPROVED**:
+  1. Lag der Wandausgang weniger als 10 cm vor dem Kopf des Sprechers, wurde nicht gemessen und `999` gemeldet.
+     Jetzt wird in diesem Fall vom Sprecher zurückgemessen (Test: `16S` statt `999S`).
+  2. Mit `OccWalls = 0` (auch bei alten Plugins) lief trotzdem ein Strahl. Jetzt bricht `OccWalls` sofort ab.
+- **Bewusst so gelassen:** Wände mit weniger Luft als der Tastschritt (unter ca. 10 cm) zählen als eine dicke Wand
+  (akustisch praktisch dasselbe; Material der ersten Wand). Nicht geändert: Auge steckt in einer Wand (dann keine
+  Liste, normale Dämpfung läuft weiter), Mittelstrahl aus `OccFan` wiederverwenden (erst nach Messung im Spiel),
+  Prüfung von Spielfigur/Prüfpunkten (war vorher schon so).
+- Mod danach neu gekocht (`teamspeak.pak`, 2026-12-13).
+
 ## 6. DevKit-Hinweise (für spätere Arbeiten)
 
 - `edit_blueprint` (ConanMCP intern.9) kann den Editor weiterhin in `BlueprintEditorLibrary` abstürzen lassen
