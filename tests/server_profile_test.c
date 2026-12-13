@@ -225,6 +225,7 @@ void occlusion_set_enabled(int enabled) { (void)enabled; }
 void occlusion_set_intensity(float percent) { (void)percent; }
 void occlusion_set_sound_params(float a, float r, float d, float v) { (void)a; (void)r; (void)d; (void)v; }
 void occlusion_set_mod_params(const int* values) { (void)values; }
+void occlusion_set_wall_params(float d, float m) { (void)d; (void)m; } /* 113 */
 
 void log_write(const char* fmt, ...) {
     va_list ap;

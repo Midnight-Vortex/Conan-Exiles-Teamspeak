@@ -60,6 +60,11 @@
    Also reads the v2 entries "<cid>:<pct>:<kind>:<room>:<x>,<y>,<z>" (072):
    kind N/T/D, room 0..100, relay point in Unreal centimeters (kind D only).
    v1 entries count as kind T (N when pct is 0) with room 0.
+   113 (v3): an optional wall list may follow the relay point:
+     ":<wall>[/<gap>/<wall>]..."  wall = <thickness cm><material letter>, gap = air in cm
+     letters: S stone/other, W wood, M metal, L landscape, D door; thickness 999 = 2 m or more.
+   It only changes how strong a kind-T value sounds (occlusion_wall_strength). Plugins
+   since 8.0.11 skip unknown tails, so old plugins ignore it.
    Returns the number of stored entries, -1 when the body has no "OCC=" key. */
 int occlusion_store_from_text(const char* body, unsigned long long nowMs);
 
@@ -68,7 +73,7 @@ int occlusion_store_from_text(const char* body, unsigned long long nowMs);
 float occlusion_get(unsigned int clientID, unsigned long long nowMs);
 
 /* ---- v2 (072) ------------------------------------------------------------ */
-#define OCCLUSION_PROTOCOL_VERSION 2
+#define OCCLUSION_PROTOCOL_VERSION 3 /* 113: v3 = wall list + OccWalls/OccSplit in occcfg */
 #define OCCLUSION_KIND_NONE      0  /* free line of sight */
 #define OCCLUSION_KIND_TRANSMIT  1  /* through a wall */
 #define OCCLUSION_KIND_DIFFRACT  2  /* around a corner / through an opening */
@@ -79,15 +84,34 @@ typedef struct OcclusionInfo {
     float room;        /* 0..1 how enclosed listener/speaker are (reverb, B4) */
     int relayValid;    /* 1 for kind DIFFRACT with a relay point */
     float relayX, relayY, relayZ; /* relay point, plugin coordinates (meters, Y-up) */
+    float wallStrength; /* 113: multiplier for the kind-T curve, 1 = one ordinary wall / no wall data */
+    int wallCount;      /* 113: walls the mod measured, 0 = no wall data */
 } OcclusionInfo;
+
+/* 113: strength multiplier from a v3 wall list (text after the ':' that starts it,
+   up to ';' or the end). One ordinary wall (stone, up to 40 cm) = exactly 1, so
+   a single wall sounds like before. Per wall: material factor (S/M 1, W 0.8,
+   L 1.5, D = OcclusionDoorPct) x thickness factor (1 up to 40 cm, then +0.5 per
+   doubling, at most 2; doors ignore thickness). Walls add up; the sum is capped
+   at OcclusionWallMax / 100. No valid wall -> 1 and *count = 0. Pure apart from
+   reading the two root-channel values. */
+float occlusion_wall_strength(const char* text, int* count);
+#define OCCLUSION_DOOR_PCT_DEFAULT  60
+#define OCCLUSION_DOOR_PCT_MAX      100
+#define OCCLUSION_WALL_MAX_DEFAULT  250 /* percent: 2.5 walls = about -30 dB at full occlusion */
+#define OCCLUSION_WALL_MAX_MAX      400
+#define OCCLUSION_WALL_MAX_MIN      100 /* never weaker than one wall */
+void occlusion_set_wall_params(float doorPct, float wallMaxPct);
 
 /* Everything stored for a client. Stale or unknown -> zeroed (kind NONE).
    Returns 1 when fresh values exist. Any thread (single atomic reads). */
 int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, OcclusionInfo* out);
 
 /* Mod parameters from the root channel, forwarded to the mod in every probe
-   reply as "occcfg":"2,<p1>,...,<p12>" (072 section 2). */
-#define OCCLUSION_MOD_PARAM_COUNT 12
+   reply as "occcfg":"3,<p1>,...,<p14>" (072 section 2; 113 adds p13 OccWalls =
+   walls measured per fan speaker, 0 = off, and p14 OccSplit = spread the traces
+   over the two 20 Hz ticks). Old mods read only p1..p12. */
+#define OCCLUSION_MOD_PARAM_COUNT 14
 const char* occlusion_mod_param_name(int index);  /* root-channel key, NULL when out of range */
 int occlusion_mod_param_default(int index);
 int occlusion_mod_param_clamp(int index, double value); /* rounded + clamped to the key's range */

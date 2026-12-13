@@ -25,6 +25,8 @@ As a security measure, compare the SHA-256 hash of the file you downloaded with 
 
 | Version | File | SHA-256 |
 |---|---|---|
+| 8.0.30 | `conan_exiles-win64.ts3_plugin` (installer package) | `cbb6309dee55c7213a9e569d4729c01410049953569480d45be345a1fcde9a75` |
+| 8.0.30 | `conan_exiles.dll` (inside the package, installed to `%APPDATA%\TS3Client\plugins`) | `b3632af3c8aeea280910ebb77e3c73a78dd45d1b96cd0f1874c998fc69bc20b7` |
 | 8.0.29 | `conan_exiles-win64.ts3_plugin` (installer package) | `d4cd1fbfecae1d8626d78581f289dce33923ccae0276a7a9fd492f8ec1a35144` |
 | 8.0.29 | `conan_exiles.dll` (inside the package, installed to `%APPDATA%\TS3Client\plugins`) | `5dfd632979e495e997318af1e7593c1207f62e6c23a9f3d028abc247796ccae1` |
 | 8.0.28 | `conan_exiles-win64.ts3_plugin` (installer package) | `0a2c430f1f1b3a725f007308dbd3473454973f6f084f11aeb59a0732668c99ab` |

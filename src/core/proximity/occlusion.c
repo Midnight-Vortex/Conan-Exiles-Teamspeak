@@ -60,6 +60,8 @@ static volatile long g_occKind[OCCLUSION_MAX_CLIENT_ID];
 static volatile long g_occRoom[OCCLUSION_MAX_CLIENT_ID];   /* 0..100 */
 static volatile long g_occRelay[OCCLUSION_MAX_CLIENT_ID][3]; /* Unreal cm */
 static volatile long g_occRelayValid[OCCLUSION_MAX_CLIENT_ID];
+static volatile long g_occWallS[OCCLUSION_MAX_CLIENT_ID]; /* 113: wall strength x1000, 0 = no wall data */
+static volatile long g_occWallN[OCCLUSION_MAX_CLIENT_ID]; /* 113: walls measured */
 /* B1 smoothing state (072), see occlusion_smooth. */
 static volatile long g_smTick[OCCLUSION_MAX_CLIENT_ID];
 static volatile long g_smGain[OCCLUSION_MAX_CLIENT_ID];
@@ -155,6 +157,8 @@ int occlusion_store_from_text(const char* body, unsigned long long nowMs) {
         long room = 0;
         long relay[3] = { 0, 0, 0 };
         long relayValid = 0;
+        float wallS = 1.0f; /* 113 */
+        int wallN = 0;
         if (*p == ':') {
             p++;
             if (*p == 'N' || *p == 'n') {
@@ -194,6 +198,11 @@ int occlusion_store_from_text(const char* body, unsigned long long nowMs) {
                     }
                 }
                 relayValid = (k == 3 && kind == OCCLUSION_KIND_DIFFRACT) ? 1 : 0;
+                /* 113 (v3): optional wall list after the relay point */
+                if (*p == ':') {
+                    p++;
+                    wallS = occlusion_wall_strength(p, &wallN);
+                }
             }
             /* skip anything unknown up to the entry separator */
             while (*p && *p != ';') {
@@ -214,6 +223,8 @@ int occlusion_store_from_text(const char* body, unsigned long long nowMs) {
             InterlockedExchange(&g_occRelay[cid][1], relay[1]);
             InterlockedExchange(&g_occRelay[cid][2], relay[2]);
             InterlockedExchange(&g_occRelayValid[cid], relayValid);
+            InterlockedExchange(&g_occWallS[cid], wallN > 0 ? lroundf(wallS * 1000.0f) : 0); /* 113 */
+            InterlockedExchange(&g_occWallN[cid], wallN);
             InterlockedExchange(&g_occPct[cid], pct);
             InterlockedExchange(&g_occTick[cid], (long)(unsigned long)nowMs);
             InterlockedIncrement(&g_occSeq[cid]); /* even: stable */
@@ -246,12 +257,13 @@ int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, Occlusio
         return 0;
     }
     memset(out, 0, sizeof(*out));
+    out->wallStrength = 1.0f; /* 113: neutral when nothing is stored */
     if (clientID == 0 || clientID >= OCCLUSION_MAX_CLIENT_ID) {
         return 0;
     }
     /* Seqlock read: the writer publishes the whole entry between two increments;
        a mixed read (e.g. old kind D with a new zeroed relay point) is retried. */
-    long tick = 0, pct = 0, kind = 0, room = 0, relayValid = 0, r0 = 0, r1 = 0, r2 = 0;
+    long tick = 0, pct = 0, kind = 0, room = 0, relayValid = 0, r0 = 0, r1 = 0, r2 = 0, ws = 0, wn = 0;
     int stable = 0;
     for (int attempt = 0; attempt < 8 && !stable; attempt++) {
         const long seqBefore = InterlockedCompareExchange(&g_occSeq[clientID], 0, 0);
@@ -266,6 +278,8 @@ int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, Occlusio
         r0 = InterlockedCompareExchange(&g_occRelay[clientID][0], 0, 0);
         r1 = InterlockedCompareExchange(&g_occRelay[clientID][1], 0, 0);
         r2 = InterlockedCompareExchange(&g_occRelay[clientID][2], 0, 0);
+        ws = InterlockedCompareExchange(&g_occWallS[clientID], 0, 0);
+        wn = InterlockedCompareExchange(&g_occWallN[clientID], 0, 0);
         stable = InterlockedCompareExchange(&g_occSeq[clientID], 0, 0) == seqBefore;
     }
     if (!stable || tick == 0) {
@@ -279,6 +293,8 @@ int occlusion_get_info(unsigned int clientID, unsigned long long nowMs, Occlusio
     out->amount = (float)pct / 100.0f * hold;
     out->kind = (int)kind;
     out->room = (float)room / 100.0f * hold;
+    out->wallCount = (int)wn;
+    out->wallStrength = wn > 0 ? (float)ws / 1000.0f : 1.0f; /* 113: 0 is valid (door at 0 %) */
     out->relayValid = relayValid != 0;
     if (out->relayValid) {
         /* Unreal (X, Y, Z-up, cm) -> plugin (x, y-up, z, m), as in occlusion_format_probes. */
@@ -496,6 +512,8 @@ void occlusion_clear(void) {
         InterlockedExchange(&g_occKind[i], 0);
         InterlockedExchange(&g_occRoom[i], 0);
         InterlockedExchange(&g_occRelayValid[i], 0);
+        InterlockedExchange(&g_occWallS[i], 0);
+        InterlockedExchange(&g_occWallN[i], 0);
         InterlockedIncrement(&g_occSeq[i]);
         InterlockedExchange(&g_occForgot[i], 0);
         InterlockedExchange(&g_smTick[i], 0);
@@ -533,6 +551,8 @@ void occlusion_forget_client(unsigned int clientID, unsigned long long nowMs) {
     InterlockedExchange(&g_occKind[clientID], 0);
     InterlockedExchange(&g_occRoom[clientID], 0);
     InterlockedExchange(&g_occRelayValid[clientID], 0);
+    InterlockedExchange(&g_occWallS[clientID], 0);
+    InterlockedExchange(&g_occWallN[clientID], 0);
     InterlockedIncrement(&g_occSeq[clientID]);
     LeaveCriticalSection(&g_occWriteLock);
     /* Smoothing state belongs to the callback thread (our caller): the next
@@ -572,7 +592,7 @@ float occlusion_get_strength(void) {
 
 /* ---- 072: mod parameters (forwarded as "occcfg") ---------------------------- */
 
-static volatile long g_occMod[OCCLUSION_MOD_PARAM_COUNT] = { 80, 150, 400, 150, 300, 30, 60, 60, 70, 80, 60, 2 };
+static volatile long g_occMod[OCCLUSION_MOD_PARAM_COUNT] = { 80, 150, 400, 150, 300, 30, 60, 60, 70, 80, 60, 2, 3, 1 };
 
 void occlusion_set_mod_params(const int* values) {
     for (int i = 0; i < OCCLUSION_MOD_PARAM_COUNT; i++) {
@@ -637,6 +657,85 @@ float occlusion_get_diffraction(void) {
 
 float occlusion_get_reverb(void) {
     return (float)InterlockedCompareExchange(&g_occReverbPct, 0, 0) / 100.0f;
+}
+
+/* ---- 113: wall list (v3) ------------------------------------------------------ */
+
+static volatile long g_occDoorPct = OCCLUSION_DOOR_PCT_DEFAULT;
+static volatile long g_occWallMaxPct = OCCLUSION_WALL_MAX_DEFAULT;
+
+void occlusion_set_wall_params(float doorPct, float wallMaxPct) {
+    InterlockedExchange(&g_occDoorPct, occ_clamp_long(doorPct, OCCLUSION_DOOR_PCT_MAX));
+    long m = occ_clamp_long(wallMaxPct, OCCLUSION_WALL_MAX_MAX);
+    if (m < OCCLUSION_WALL_MAX_MIN) {
+        m = OCCLUSION_WALL_MAX_MIN;
+    }
+    InterlockedExchange(&g_occWallMaxPct, m);
+}
+
+/* Thickness factor: 1 up to 40 cm (every player wall), then +0.5 per doubling, max 2. */
+static float occ_wall_thick_factor(long cm) {
+    if (cm <= 40) {
+        return 1.0f;
+    }
+    const float f = 1.0f + 0.5f * log2f((float)cm / 40.0f);
+    return f > 2.0f ? 2.0f : f;
+}
+
+float occlusion_wall_strength(const char* text, int* count) {
+    if (count) {
+        *count = 0;
+    }
+    if (!text) {
+        return 1.0f;
+    }
+    const float doorF = (float)InterlockedCompareExchange(&g_occDoorPct, 0, 0) / 100.0f;
+    const float maxS = (float)InterlockedCompareExchange(&g_occWallMaxPct, 0, 0) / 100.0f;
+    const char* p = text;
+    float sum = 0.0f;
+    int walls = 0;
+    int token = 0; /* even = wall, odd = gap */
+    while (*p && *p != ';' && walls < 8) {
+        if ((token & 1) == 1 && *p == '/') {
+            token++; /* empty gap ("23S//23S") counts as 0 cm */
+            p++;
+            continue;
+        }
+        if (*p < '0' || *p > '9') {
+            break; /* malformed (also a sign or a blank): keep what was read so far */
+        }
+        char* end = NULL;
+        const long v = strtol(p, &end, 10);
+        if (end == p) {
+            break;
+        }
+        p = end;
+        if ((token & 1) == 0) {
+            float mat = 1.0f;
+            float thick = occ_wall_thick_factor(v < 0 ? 0 : v);
+            switch (*p) {
+            case 'W': case 'w': mat = 0.8f; p++; break;
+            case 'L': case 'l': mat = 1.5f; p++; break;
+            case 'D': case 'd': mat = doorF; thick = 1.0f; p++; break;
+            case 'S': case 's': case 'M': case 'm': p++; break;
+            default: break; /* no letter: stone */
+            }
+            sum += mat * thick;
+            walls++;
+        }
+        token++;
+        if (*p != '/') {
+            break;
+        }
+        p++;
+    }
+    if (count) {
+        *count = walls;
+    }
+    if (walls == 0) {
+        return 1.0f;
+    }
+    return sum > maxS ? maxS : sum;
 }
 
 void occlusion_apply_diffraction(float amount, float strength, float* gain, float* cutoffHz) {

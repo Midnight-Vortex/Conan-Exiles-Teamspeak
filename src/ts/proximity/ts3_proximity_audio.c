@@ -682,7 +682,9 @@ static void audio_compute_client(const AudioPass* pass, const PlayerEntry* remot
         occlusion_get_info(clientID, nowMs, &oi);
         float occGain = 1.0f, occCut = TS3_LPF_BYPASS_HZ;
         if (oi.kind == OCCLUSION_KIND_TRANSMIT) {
-            occlusion_apply(oi.amount, occlusion_get_strength(), &occGain, &occCut);
+            /* 113: several walls / thick walls / doors scale the strength; one
+               ordinary wall or no wall data = factor 1 (same sound as before). */
+            occlusion_apply(oi.amount, occlusion_get_strength() * oi.wallStrength, &occGain, &occCut);
         }
         else if (oi.kind == OCCLUSION_KIND_DIFFRACT) {
             occlusion_apply_diffraction(oi.amount, occlusion_get_diffraction(), &occGain, &occCut);
@@ -712,8 +714,9 @@ static void audio_compute_client(const AudioPass* pass, const PlayerEntry* remot
         if (nowMs - g_occDebugTick[clientID] >= 1000ULL) { /* anyID < TS3_MAX_CLIENT_ID (099) */
             g_occDebugTick[clientID] = nowMs;
             if (oi.kind != OCCLUSION_KIND_NONE || sm.gain < 0.999f || oi.room > 0.0f) {
-                log_debug("OCC-DBG cid=%u kind=%d amount=%.2f room=%.2f -> gain=%.2f cutoff=%.0f relayW=%.2f",
-                    (unsigned)clientID, oi.kind, oi.amount, oi.room, sm.gain, sm.cutoffHz, sm.relayWeight);
+                log_debug("OCC-DBG cid=%u kind=%d amount=%.2f room=%.2f walls=%d wallS=%.2f -> gain=%.2f cutoff=%.0f relayW=%.2f",
+                    (unsigned)clientID, oi.kind, oi.amount, oi.room, oi.wallCount, oi.wallStrength,
+                    sm.gain, sm.cutoffHz, sm.relayWeight);
             }
         }
     }
